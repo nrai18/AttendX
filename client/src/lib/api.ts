@@ -42,8 +42,13 @@ const originalGet = api.get.bind(api);
   }
   const paramsCopy = { ...(config?.params || {}) };
   delete paramsCopy._t;
+  delete paramsCopy.t;
+  delete paramsCopy._locSync;
   const paramKey = Object.keys(paramsCopy).sort().map(k => `${k}=${String(paramsCopy[k])}`).join('&');
-  const cacheKey = `${url}?${paramKey}`;
+  const latHdr = (config?.headers as any)?.['x-attendx-lat'] || '';
+  const lonHdr = (config?.headers as any)?.['x-attendx-lon'] || '';
+  const coordKey = latHdr || lonHdr ? `@${latHdr},${lonHdr}` : '';
+  const cacheKey = `${url}?${paramKey}${coordKey}`;
 
   const callerSignal = config?.signal;
 
@@ -56,9 +61,7 @@ const originalGet = api.get.bind(api);
     delete sharedConfig.signal;
     basePromise = (originalGet(url, sharedConfig) as Promise<R>)
       .finally(() => {
-        setTimeout(() => {
-          inFlightGetRequests.delete(cacheKey);
-        }, 300);
+        inFlightGetRequests.delete(cacheKey);
       });
     inFlightGetRequests.set(cacheKey, basePromise);
   }
@@ -270,45 +273,52 @@ api.interceptors.request.use(
       return config;
     }
 
+    // Respect explicit Authorization header when caller supplies one (e.g. post-OAuth /users/me check)
+    const explicitAuth =
+      (config.headers as any)?.Authorization ||
+      (config.headers as any)?.authorization ||
+      (typeof (config.headers as any)?.get === "function" && (config.headers as any).get("Authorization"));
+    if (explicitAuth) {
+      return config;
+    }
+
     const requestEpoch = getAuthEpoch();
     (config as any)._authEpoch = requestEpoch;
     let token = useAuthStore.getState().accessToken;
     (config as any)._authToken = token;
 
-    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-
-    if (isOffline) {
-      // When offline, DO NOT attempt /auth/refresh (which deadlocks or fails offline requests); bypass refresh and let cached/offline requests proceed
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
-      return config;
-    }
-
     if (token && isTokenExpired(token)) {
       if (!isRefreshing) {
         isRefreshing = true;
         try {
-          const response = await api.post("/auth/refresh", { refreshToken: useAuthStore.getState().refreshToken });
+          let response;
+          try {
+            response = await api.post("/auth/refresh", { refreshToken: useAuthStore.getState().refreshToken });
+          } catch (firstErr: any) {
+            const isTransient = !firstErr.response || firstErr.response.status === 0 || firstErr.response.status >= 500 || firstErr.code === 'ECONNABORTED' || firstErr.message === 'Network Error';
+            if (isTransient) {
+              await new Promise((r) => setTimeout(r, 1200));
+              response = await api.post("/auth/refresh", { refreshToken: useAuthStore.getState().refreshToken });
+            } else {
+              throw firstErr;
+            }
+          }
           token = response.data.accessToken;
           const { refreshToken } = response.data;
           useAuthStore.getState().setAccessToken(token);
           if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
           processQueue(null, token);
-        
         } catch (error: any) {
           processQueue(error, null);
           const isNetworkError = !error.response || error.response.status === 0 || error.response.status >= 500 || error.code === 'ECONNABORTED' || error.message === 'Network Error' || (error.message && error.message.toLowerCase().includes('timeout'));
           const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
           if (getAuthEpoch() !== requestEpoch) {
-            // A fresh login (e.g. Google Sign-In) succeeded while refresh was in flight — use the new token!
             token = useAuthStore.getState().accessToken;
           } else if (!isNetworkError && !isOfflineNow) {
             useAuthStore.getState().logout(false, { redirectTo: "/login?retry=1" });
             token = null;
           }
         } finally {
-
           isRefreshing = false;
         }
       } else {
@@ -316,9 +326,8 @@ api.interceptors.request.use(
           token = await new Promise<string>((resolve, reject) => {
             failedQueue.push({ resolve, reject });
           });
-          
-        } catch (error) {
-          token = getAuthEpoch() !== requestEpoch ? useAuthStore.getState().accessToken : null;
+        } catch {
+          token = getAuthEpoch() !== requestEpoch ? useAuthStore.getState().accessToken : useAuthStore.getState().accessToken;
         }
       }
     }
@@ -338,9 +347,9 @@ let failedQueue: Array<{ resolve: (token: string) => void; reject: (err: any) =>
 
 const processQueue = (error: any, token: string | null = null) => {
   failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else if (token) {
+    if (error || !token) {
+      prom.reject(error || new Error("No access token returned from refresh"));
+    } else {
       prom.resolve(token);
     }
   });
@@ -411,6 +420,7 @@ api.interceptors.response.use(
       }
 
       if (isRefreshing) {
+        originalRequest._retry = true;
         return new Promise((resolve, reject) => {
           failedQueue.push({
             resolve: (token: string) => {
@@ -517,6 +527,7 @@ api.interceptors.response.use(
         urlPathOnly.includes("/data/import") ||
         urlPathOnly.includes("/users/onboarding-status") ||
         urlPathOnly.includes("/users/sessions") ||
+        urlPathOnly.includes("/users/reset-") ||
         (methodUpper === "DELETE" && urlPathOnly === "/users/me") ||
         urlPathOnly.includes("/classrooms/join") ||
         urlPathOnly.includes("/classrooms/create") ||
@@ -563,15 +574,31 @@ api.interceptors.response.use(
           "mark",
           "mark-day",
         ]);
+        const STATIC_COLLECTION_SEGMENTS = new Set([
+          "attendance",
+          "timetable",
+          "subjects",
+          "assignments",
+          "events",
+          "classrooms",
+          "semesters",
+          "semester",
+          "users",
+        ]);
         const segments = urlPathOnly.split("/").filter(Boolean);
         const lastSegment = segments[segments.length - 1];
         const prevSegment = segments[segments.length - 2];
         let candidateSeg: string | undefined = lastSegment;
         if (candidateSeg && ACTION_SEGMENTS.has(candidateSeg)) {
           candidateSeg =
-            prevSegment && !ACTION_SEGMENTS.has(prevSegment)
+            prevSegment &&
+            !ACTION_SEGMENTS.has(prevSegment) &&
+            !STATIC_COLLECTION_SEGMENTS.has(prevSegment)
               ? prevSegment
               : undefined;
+        }
+        if (candidateSeg && STATIC_COLLECTION_SEGMENTS.has(candidateSeg)) {
+          candidateSeg = undefined;
         }
 
         // Extract ID from body or URL segments for preserving existing entity IDs on updates

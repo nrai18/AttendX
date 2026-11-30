@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ChevronLeft,
@@ -19,7 +19,9 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
+import { useCacheStore } from "../../stores/cacheStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import { wrapAudio } from "../../utils/wrapAudio";
 import { useLocalAvatar } from "../../utils/avatarCache";
 import {
@@ -34,6 +36,15 @@ import {
   saveCachedWrapBundle,
 } from "../../utils/wrapEngine";
 import { WrapShareSheet } from "../../components/wrap/WrapShareSheet";
+import {
+  KineticText,
+  CountUpNumber,
+  SlamReveal,
+  OrbitRings,
+  ConfettiBurst,
+  YearSlamHero,
+  SemesterHeatmapGrid,
+} from "../../components/wrap/WrapMotionPrimitives";
 
 const SLIDES = [
   { id: 0, title: "Intro", bg: "radial-gradient(circle at 55% 24%, #2c302c 0%, #171917 58%, #101110 100%)", duration: 6500 },
@@ -42,9 +53,10 @@ const SLIDES = [
   { id: 3, title: "Top Subjects", bg: "radial-gradient(circle at 80% 18%, #2e2926 0%, #181514 56%, #110f0f 100%)", duration: 7500 },
   { id: 4, title: "Monthly Arc", bg: "radial-gradient(circle at 80% 18%, #523422 0%, #2b1b13 55%, #150e0a 100%)", duration: 8500 },
   { id: 5, title: "Streaks & Purple Days", bg: "radial-gradient(circle at 30% 25%, #37233f 0%, #1e1323 58%, #100b13 100%)", duration: 7500 },
-  { id: 6, title: "Class Miss Pattern", bg: "radial-gradient(circle at 50% 35%, #415822 0%, #243312 58%, #111909 100%)", duration: 8000 },
-  { id: 7, title: "Witty Remarks", bg: "radial-gradient(circle at 25% 25%, #3d242e 0%, #22141a 58%, #130b0e 100%)", duration: 11500 },
-  { id: 8, title: "Poster Finale", bg: "radial-gradient(circle at 50% 25%, #5b1826 0%, #2f0e15 58%, #14080b 100%)", duration: 9500 },
+  { id: 6, title: "Streak Heatmap", bg: "radial-gradient(circle at 50% 42%, #1d5e24 0%, #0e3313 58%, #071909 100%)", duration: 11500 },
+  { id: 7, title: "Class Miss Pattern", bg: "radial-gradient(circle at 50% 35%, #415822 0%, #243312 58%, #111909 100%)", duration: 8000 },
+  { id: 8, title: "Witty Remarks", bg: "radial-gradient(circle at 25% 25%, #3d242e 0%, #22141a 58%, #130b0e 100%)", duration: 11500 },
+  { id: 9, title: "Poster Finale", bg: "radial-gradient(circle at 50% 25%, #5b1826 0%, #2f0e15 58%, #14080b 100%)", duration: 9500 },
 ];
 
 const SLIDE_TRANSITION_VARIANTS = {
@@ -67,24 +79,38 @@ const SLIDE_TRANSITION_VARIANTS = {
 
 export const SemesterWrapPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuthStore();
 
-  const [snapshot, setSnapshot] = useState<WrapSnapshot | null>(() => {
+  // Compute initial snapshot + copy ONCE synchronously (avoids double buildOfflineWrapSnapshot lag)
+  const initialBundle = useMemo(() => {
     const localSnap = buildOfflineWrapSnapshot();
     const cached = localSnap ? getCachedWrapBundle(localSnap.user.id, localSnap.semester.id) : null;
-    return cached?.snapshot || localSnap;
-  });
+    const snap = cached?.snapshot || localSnap;
+    const initialCopy = snap
+      ? cached?.copy
+        ? normalizeWrapCopy(snap, cached.copy)
+        : buildLocalWrapCopy(snap)
+      : null;
+    return { snap, initialCopy };
+  }, []);
 
-  const [copy, setCopy] = useState<WrapCopyPayload | null>(() => {
-    const snap = buildOfflineWrapSnapshot();
-    if (!snap) return null;
-    const cached = getCachedWrapBundle(snap.user.id, snap.semester.id);
-    return cached?.copy ? normalizeWrapCopy(snap, cached.copy) : buildLocalWrapCopy(snap);
-  });
+  const [snapshot, setSnapshot] = useState<WrapSnapshot | null>(initialBundle.snap);
+  const [copy, setCopy] = useState<WrapCopyPayload | null>(initialBundle.initialCopy);
+  const snapshotSigRef = useRef<string | undefined>(initialBundle.snap?.signature);
+  snapshotSigRef.current = snapshot?.signature;
+
+  const autoStartFromTopBar = useMemo(
+    () => new URLSearchParams(location.search).get("story") === "1",
+    [location.search],
+  );
 
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [hubScope, setHubScope] = useState<"progress" | "forecast" | "labs" | "streaks">("progress");
-  const [inStory, setInStory] = useState(false);
+  const [inStory, setInStory] = useState(() =>
+    Boolean(autoStartFromTopBar && hasWrapReplayData(initialBundle.snap)),
+  );
+  useScrollLock(true);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [slideDir, setSlideDir] = useState(1);
   const [isPaused, setIsPaused] = useState(false);
@@ -124,9 +150,28 @@ export const SemesterWrapPage: React.FC = () => {
       try {
         const res = await api.get("/semesters/wrap", { silent: true, skipToast: true } as any);
         if (!active || !res.data?.snapshot) return;
-        const freshSnap: WrapSnapshot = res.data.snapshot;
+        const rawRemoteSnap: WrapSnapshot = res.data.snapshot;
+        const localSnap = initialBundle.snap;
+        const freshSnap: WrapSnapshot = {
+          ...rawRemoteSnap,
+          semester: {
+            ...rawRemoteSnap.semester,
+            commencementDate:
+              rawRemoteSnap.semester?.commencementDate ||
+              localSnap?.semester?.commencementDate,
+          },
+          calendarPatterns:
+            localSnap && !rawRemoteSnap.signature?.endsWith(":v4")
+              ? {
+                  ...rawRemoteSnap.calendarPatterns,
+                  bestGreenStreak: localSnap.calendarPatterns.bestGreenStreak,
+                }
+              : rawRemoteSnap.calendarPatterns,
+        };
         const fallbackCopy: WrapCopyPayload = normalizeWrapCopy(freshSnap, res.data.localCopy);
-        setSnapshot(freshSnap);
+        if (snapshotSigRef.current !== freshSnap.signature) {
+          setSnapshot(freshSnap);
+        }
 
         const cached = getCachedWrapBundle(freshSnap.user.id, freshSnap.semester.id);
         if (cached?.snapshot?.signature === freshSnap.signature && cached.copy?.source === "gemini") {
@@ -260,10 +305,12 @@ export const SemesterWrapPage: React.FC = () => {
             (snapshot.unmarked?.daysCount || 0) > 0
           );
         case 6:
-          return mp.weekdays.some((w) => w.present + w.absent > 0) && t.absent > 0;
+          return cp.bestGreenStreak.length > 0 || cp.perfectDaysCount > 0;
         case 7:
-          return snapshot.remarksTape.length > 0;
+          return mp.weekdays.some((w) => w.present + w.absent > 0) && t.absent > 0;
         case 8:
+          return snapshot.remarksTape.length > 0;
+        case 9:
           return t.conducted > 0;
         default:
           return true;
@@ -319,7 +366,7 @@ export const SemesterWrapPage: React.FC = () => {
     const monthSteps = Math.max(1, snapshot?.months?.length || 1);
     const subjectSteps = Math.max(1, snapshot?.subjectsRanked?.length || 1);
     const dur =
-      currentSlide === 7
+      currentSlide === 8
         ? Math.max(9200, remarkSteps * 2200)
         : currentSlide === 4
           ? Math.max(8500, monthSteps * 1850)
@@ -358,7 +405,7 @@ export const SemesterWrapPage: React.FC = () => {
     if (currentSlide === 4 && (snapshot?.months?.length || 0) > 0) {
       setSelectedMonthIdx(0);
     }
-    if (currentSlide === 7 && (snapshot?.remarksTape?.length || 0) > 0) {
+    if (currentSlide === 8 && (snapshot?.remarksTape?.length || 0) > 0) {
       setActiveRemarkIdx(0);
       setSelectedRemarkText(snapshot!.remarksTape[0].text);
     }
@@ -381,9 +428,9 @@ export const SemesterWrapPage: React.FC = () => {
     return () => window.clearInterval(iv);
   }, [inStory, currentSlide, isPaused, isShareOpen, isMonthHovering, snapshot?.months]);
 
-  // Auto-play sequential excuses one by one on Slide 7 (Remarks Roast Deck) without overwriting paused/shared state
+  // Auto-play sequential excuses one by one on Slide 8 (Remarks Roast Deck) without overwriting paused/shared state
   useEffect(() => {
-    if (!inStory || currentSlide !== 7 || isPaused || isShareOpen) return;
+    if (!inStory || currentSlide !== 8 || isPaused || isShareOpen) return;
     const tape = snapshot?.remarksTape || [];
     if (tape.length === 0) return;
 
@@ -399,7 +446,7 @@ export const SemesterWrapPage: React.FC = () => {
   }, [inStory, currentSlide, isPaused, isShareOpen, snapshot]);
 
   useEffect(() => {
-    if (!inStory || currentSlide !== 7) return;
+    if (!inStory || currentSlide !== 8) return;
     const el = document.getElementById(`wrap-remark-row-${activeRemarkIdx}`);
     if (el) {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -948,34 +995,55 @@ export const SemesterWrapPage: React.FC = () => {
                     animate="center"
                     exit="exit"
                     transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex-1 flex flex-col justify-between overflow-y-auto py-2 z-10"
+                    className="flex-1 flex flex-col justify-between overflow-y-auto no-scrollbar py-2 z-10"
                   >
                   {/* SLIDE 0: INTRO COLLAGE (5 Synchronized Floating Collage Cards) */}
                   {currentSlide === 0 && (() => {
                     const perfectLabsCount = snapshot.subjectsRanked.filter((s) => s.pct === 100).length;
                     const topMonth = [...snapshot.months].sort((a, b) => b.pct - a.pct)[0];
                     const bestWeekday = [...snapshot.missingPatterns.weekdays].sort((a, b) => b.attendPct - a.attendPct)[0];
+                    const pctDecimals = String(snapshot.totals.percentage).includes(".")
+                      ? String(snapshot.totals.percentage).split(".")[1].length
+                      : 0;
                     return (
                       <>
-                        <motion.div
-                          initial={{ opacity: 0, y: 14 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.42 }}
-                          className="space-y-2"
-                        >
-                          <h2 className="text-3xl font-bold leading-tight">
-                            Your <span className="font-extrabold">{snapshot.semester.name}</span>{" "}
-                            {snapshot.semester.isPastTeachingDay ? "Wrap" : "Replay"} is ready.
-                          </h2>
-                          <p className="text-sm text-white/70">{copy.introSubtitle}</p>
-                        </motion.div>
+                        <div className="space-y-2 relative z-10">
+                          <KineticText
+                            text={`Your ${snapshot.semester.name} ${snapshot.semester.isPastTeachingDay ? "Wrap" : "Replay"} is ready.`}
+                            className="text-3xl font-bold leading-tight"
+                            highlightWord={snapshot.semester.isPastTeachingDay ? "Wrap" : "Replay"}
+                          />
+                          <motion.p
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: 0.45, duration: 0.38 }}
+                            className="text-sm text-white/70"
+                          >
+                            {copy.introSubtitle}
+                          </motion.p>
+                        </div>
 
                         <div className="relative h-[340px] my-2 flex items-center justify-center">
+                          <OrbitRings
+                            color="#b7f357"
+                            size={290}
+                            paused={isPaused}
+                            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-0"
+                          />
+                          <ConfettiBurst delayMs={520} paused={isPaused} />
+
+                          {/* BitChord-style 4-digit Year Slam ("2026") behind/above hero */}
+                          <YearSlamHero
+                            year={new Date(snapshot.semester.startDate || Date.now()).getFullYear()}
+                            startDelay={0.18}
+                            className="absolute -top-2 inset-x-0 text-[54px] font-black opacity-25 z-0"
+                          />
+
                           {/* Center Avatar + Percentage Tile */}
                           <motion.div
-                            initial={{ opacity: 0, scale: 0.84, rotate: -6 }}
+                            initial={{ opacity: 0, scale: 0.72, rotate: -10 }}
                             animate={{ opacity: 1, scale: 1, rotate: -2 }}
-                            transition={{ type: "spring", stiffness: 260, damping: 22, delay: 0.06 }}
+                            transition={{ type: "spring", stiffness: 280, damping: 20, delay: 0.14 }}
                             className="w-48 h-48 rounded-3xl overflow-hidden border border-white/20 shadow-2xl relative z-10 bg-[#202220]"
                           >
                             {avatarUrl && !avatarFailed ? (
@@ -991,11 +1059,18 @@ export const SemesterWrapPage: React.FC = () => {
                                 {snapshot.user.name.slice(0, 1)}
                               </div>
                             )}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent flex flex-col justify-end p-3.5">
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent flex flex-col justify-end p-3.5">
                               <span className="text-[10px] font-mono uppercase text-[#b7f357]">
                                 {snapshot.forecast.timelineProgressPct}% SEMESTER DONE
                               </span>
-                              <span className="text-2xl font-bold font-mono tabular-nums">{snapshot.totals.percentage}%</span>
+                              <CountUpNumber
+                                value={snapshot.totals.percentage}
+                                decimals={pctDecimals}
+                                suffix="%"
+                                delayMs={260}
+                                durationMs={900}
+                                className="text-2xl font-bold font-mono"
+                              />
                             </div>
                           </motion.div>
 
@@ -1093,31 +1168,52 @@ export const SemesterWrapPage: React.FC = () => {
                     const ringOffset = ringC * (1 - Math.min(100, Math.max(0, snapshot.totals.percentage)) / 100);
                     const pctDisplay = `${snapshot.totals.percentage}%`;
                     const isLongPct = pctDisplay.length >= 6;
+                    const pctDecimals = String(snapshot.totals.percentage).includes(".")
+                      ? String(snapshot.totals.percentage).split(".")[1].length
+                      : 0;
+                    const isOnTarget = snapshot.totals.percentage >= snapshot.totals.targetPercentage;
                     return (
                       <>
-                        <motion.div
-                          initial={{ opacity: 0, y: 12 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.4 }}
-                          className="space-y-1.5"
-                        >
-                          <div className="text-[11px] font-mono uppercase tracking-wider text-lime-200/80">
-                            CONDUCTED SO FAR: {snapshot.totals.conducted} / ~{snapshot.forecast.totalForecastedClasses}
-                          </div>
-                          <h2 className="text-3xl font-bold leading-tight">
-                            You showed up to <span className="font-mono">{snapshot.totals.present}</span> classes.
-                          </h2>
-                          <p className="text-xs text-white/75">{copy.phaseRoast}</p>
-                        </motion.div>
-
-                        <div className="my-auto py-4 space-y-5">
+                        <div className="space-y-1.5 relative z-10">
                           <motion.div
-                            initial={{ opacity: 0, scale: 0.88 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            transition={{ type: "spring", stiffness: 240, damping: 20, delay: 0.1 }}
-                            className="flex justify-center"
+                            initial={{ opacity: 0, y: -6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.35 }}
+                            className="text-[11px] font-mono uppercase tracking-wider text-lime-200/80"
                           >
-                            <div className="relative w-48 h-48 sm:w-52 sm:h-52 px-6 flex flex-col items-center justify-center rounded-full bg-black/25 shadow-2xl text-center">
+                            CONDUCTED SO FAR: {snapshot.totals.conducted} / ~{snapshot.forecast.totalForecastedClasses}
+                          </motion.div>
+                          <KineticText
+                            text={`You showed up to ${snapshot.totals.present} classes.`}
+                            className="text-3xl font-bold leading-tight"
+                            highlightWord={String(snapshot.totals.present)}
+                            highlightClassName="font-mono text-[#b7f357]"
+                          />
+                          <motion.p
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            transition={{ delay: 0.45, duration: 0.35 }}
+                            className="text-xs text-white/75"
+                          >
+                            {copy.phaseRoast}
+                          </motion.p>
+                        </div>
+
+                        <div className="my-auto py-4 space-y-5 relative">
+                          {isOnTarget && <ConfettiBurst delayMs={950} count={36} paused={isPaused} />}
+                          <motion.div
+                            initial={{ opacity: 0, scale: 0.86 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            transition={{ type: "spring", stiffness: 250, damping: 20, delay: 0.12 }}
+                            className="flex justify-center relative"
+                          >
+                            <OrbitRings
+                              color="#b7f357"
+                              size={248}
+                              paused={isPaused}
+                              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-0"
+                            />
+                            <div className="relative w-48 h-48 sm:w-52 sm:h-52 px-6 flex flex-col items-center justify-center rounded-full bg-black/25 shadow-2xl text-center z-10">
                               <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 196 196">
                                 <circle
                                   cx="98"
@@ -1141,13 +1237,16 @@ export const SemesterWrapPage: React.FC = () => {
                                   transition={{ duration: 1.05, ease: [0.22, 1, 0.36, 1], delay: 0.18 }}
                                 />
                               </svg>
-                              <span
+                              <CountUpNumber
+                                value={snapshot.totals.percentage}
+                                decimals={pctDecimals}
+                                suffix="%"
+                                delayMs={200}
+                                durationMs={980}
                                 className={`${
                                   isLongPct ? "text-2xl sm:text-[28px]" : "text-3xl sm:text-4xl"
-                                } font-extrabold font-mono tracking-tight leading-none relative z-10 tabular-nums whitespace-nowrap`}
-                              >
-                                {pctDisplay}
-                              </span>
+                                } font-extrabold font-mono tracking-tight leading-none relative z-10 whitespace-nowrap`}
+                              />
                               <span className="text-[11px] font-mono text-lime-200 mt-1.5 relative z-10 whitespace-nowrap">
                                 Target {snapshot.totals.targetPercentage}%
                               </span>
@@ -1204,19 +1303,22 @@ export const SemesterWrapPage: React.FC = () => {
                   {/* SLIDE 2: UPCOMING FESTS, BREAKS & EXAMINATIONS */}
                   {currentSlide === 2 && (
                     <>
-                      <motion.div
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.4 }}
-                        className="space-y-1.5"
-                      >
-                        <div className="text-[11px] font-mono uppercase tracking-wider text-amber-200/80">
+                      <div className="space-y-1.5">
+                        <motion.div
+                          initial={{ opacity: 0, y: -6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.35 }}
+                          className="text-[11px] font-mono uppercase tracking-wider text-amber-200/80"
+                        >
                           WHAT MORE IS LEFT
-                        </div>
-                        <h2 className="text-3xl font-bold leading-tight">
-                          Fests, breaks & <span className="text-amber-300">exams</span> ahead.
-                        </h2>
-                      </motion.div>
+                        </motion.div>
+                        <KineticText
+                          text="Fests, breaks & exams ahead."
+                          className="text-3xl font-bold leading-tight"
+                          highlightWord="exams"
+                          highlightClassName="text-amber-300"
+                        />
+                      </div>
 
                       <div className="space-y-3 my-auto py-3">
                         <motion.div
@@ -1290,33 +1392,52 @@ export const SemesterWrapPage: React.FC = () => {
                     const heroSub = snapshot.subjectsRanked[0];
                     const restSubs = snapshot.subjectsRanked.slice(1);
                     const isDense = restSubs.length > 4;
+                    const heroDecimals = heroSub && String(heroSub.pct).includes(".")
+                      ? String(heroSub.pct).split(".")[1].length
+                      : 0;
                     return (
                       <>
-                        <motion.div
-                          initial={{ opacity: 0, y: 12 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.4 }}
-                        >
-                          <h2 className="text-2xl font-bold leading-tight">
-                            Subjects ranked by showing up.
-                          </h2>
-                          <p className="text-xs text-white/65 mt-1">{copy.topSubjectCaption}</p>
-                        </motion.div>
+                        <div>
+                          <KineticText
+                            text="Subjects ranked by showing up."
+                            className="text-2xl font-bold leading-tight"
+                            highlightWord="showing"
+                            highlightClassName="text-[#b7f357]"
+                          />
+                          <motion.p
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            transition={{ delay: 0.35 }}
+                            className="text-xs text-white/65 mt-1"
+                          >
+                            {copy.topSubjectCaption}
+                          </motion.p>
+                        </div>
 
                         {heroSub && (
                           <motion.div
-                            initial={{ opacity: 0, scale: 0.94, y: 12 }}
+                            initial={{ opacity: 0, scale: 0.9, y: 14 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            transition={{ type: "spring", stiffness: 250, damping: 22, delay: 0.08 }}
-                            className={`${isDense ? "my-2 p-3" : "my-2.5 p-4"} rounded-2xl bg-white/[0.08] border border-white/[0.15] flex items-center gap-3`}
+                            transition={{ type: "spring", stiffness: 260, damping: 20, delay: 0.12 }}
+                            className={`relative overflow-hidden ${isDense ? "my-2 p-3" : "my-2.5 p-4"} rounded-2xl bg-white/[0.08] border border-white/[0.15] flex items-center gap-3`}
                           >
-                            <div className={`${isDense ? "w-14 h-14" : "w-16 h-16"} rounded-2xl bg-[#314209] border border-lime-300/35 flex flex-col items-center justify-center shrink-0`}>
-                              <span className="font-mono text-xs font-bold text-[#b7f357]">{heroSub.pct}%</span>
-                              <span className="text-[10px] text-white/75 font-mono">
-                                {heroSub.present}/{heroSub.total}
-                              </span>
-                            </div>
-                            <div className="min-w-0">
+                            <ConfettiBurst delayMs={320} count={32} paused={isPaused} />
+                            <SlamReveal delay={0.18} fromScale={1.9} className="shrink-0 relative z-10">
+                              <div className={`${isDense ? "w-14 h-14" : "w-16 h-16"} rounded-2xl bg-[#314209] border border-lime-300/35 flex flex-col items-center justify-center`}>
+                                <CountUpNumber
+                                  value={heroSub.pct}
+                                  decimals={heroDecimals}
+                                  suffix="%"
+                                  delayMs={240}
+                                  durationMs={750}
+                                  className="font-mono text-xs font-bold text-[#b7f357]"
+                                />
+                                <span className="text-[10px] text-white/75 font-mono">
+                                  {heroSub.present}/{heroSub.total}
+                                </span>
+                              </div>
+                            </SlamReveal>
+                            <div className="min-w-0 relative z-10">
                               <div className="text-[10px] font-mono uppercase text-lime-300">
                                 Rank #1 {heroSub.faculty ? `· ${heroSub.faculty}` : ""}
                               </div>
@@ -1332,7 +1453,7 @@ export const SemesterWrapPage: React.FC = () => {
 
                         <div
                           data-interactive={restSubs.length > 7 ? "true" : undefined}
-                          className={`${isDense ? "space-y-1" : "space-y-2"} flex-1 overflow-y-auto pr-1 min-h-0`}
+                          className={`${isDense ? "space-y-1" : "space-y-2"} flex-1 overflow-y-auto no-scrollbar pr-1 min-h-0`}
                         >
                           {restSubs.map((s, idx) => (
                             <motion.div
@@ -1581,27 +1702,32 @@ export const SemesterWrapPage: React.FC = () => {
                   {/* SLIDE 5: CALENDAR STREAKS — 100% DAYS, MIXED PURPLE DOT DAYS & MAZE HI MAZE */}
                   {currentSlide === 5 && (
                     <>
-                      <motion.div
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.4 }}
-                        className="space-y-1.5"
-                      >
-                        <div className="text-[11px] font-mono uppercase text-purple-200/80">CALENDAR DOT SIGNATURE</div>
-                        <h2 className="text-3xl font-bold leading-tight">
-                          Green streaks, <span className="text-purple-300">purple mixed dots</span> & free days.
-                        </h2>
-                      </motion.div>
+                      <div className="space-y-1.5">
+                        <motion.div
+                          initial={{ opacity: 0, y: -6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.35 }}
+                          className="text-[11px] font-mono uppercase text-purple-200/80"
+                        >
+                          CALENDAR DOT SIGNATURE
+                        </motion.div>
+                        <KineticText
+                          text="Green streaks, purple mixed dots & free days."
+                          className="text-3xl font-bold leading-tight"
+                          highlightWord="purple"
+                          highlightClassName="text-purple-300"
+                        />
+                      </div>
 
                       <div className="space-y-3 my-auto py-3">
                         <motion.div
                           initial={{ opacity: 0, x: -16 }}
                           animate={{ opacity: 1, x: 0 }}
-                          transition={{ delay: 0.08 }}
+                          transition={{ delay: 0.14 }}
                           className="p-3.5 rounded-2xl bg-black/30 border border-emerald-400/25 flex items-center justify-between gap-3 overflow-hidden"
                         >
                           <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <span className="w-3.5 h-3.5 rounded-full bg-emerald-400 shrink-0" />
+                            <span className="w-3.5 h-3.5 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
                             <div className="min-w-0">
                               <div className="text-sm font-bold truncate">100% Green Days & Streak</div>
                               <div className="text-xs text-white/60 break-words">
@@ -1611,19 +1737,23 @@ export const SemesterWrapPage: React.FC = () => {
                               </div>
                             </div>
                           </div>
-                          <span className="text-xl font-bold font-mono text-emerald-300 shrink-0">
-                            {snapshot.calendarPatterns.bestGreenStreak.length}d
-                          </span>
+                          <CountUpNumber
+                            value={snapshot.calendarPatterns.bestGreenStreak.length}
+                            suffix="d"
+                            delayMs={200}
+                            durationMs={750}
+                            className="text-xl font-bold font-mono text-emerald-300 shrink-0"
+                          />
                         </motion.div>
 
                         <motion.div
                           initial={{ opacity: 0, x: -16 }}
                           animate={{ opacity: 1, x: 0 }}
-                          transition={{ delay: 0.16 }}
+                          transition={{ delay: 0.22 }}
                           className="p-3.5 rounded-2xl bg-black/30 border border-purple-400/35 flex items-center justify-between gap-3 overflow-hidden"
                         >
                           <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <span className="w-3.5 h-3.5 rounded-full bg-purple-400 shrink-0" />
+                            <span className="w-3.5 h-3.5 rounded-full bg-purple-400 shrink-0 animate-pulse" />
                             <div className="min-w-0">
                               <div className="text-sm font-bold truncate">Mixed Purple-Dot Days</div>
                               <div className="text-xs text-white/60 break-words">
@@ -1631,15 +1761,18 @@ export const SemesterWrapPage: React.FC = () => {
                               </div>
                             </div>
                           </div>
-                          <span className="text-xl font-bold font-mono text-purple-300 shrink-0">
-                            {snapshot.calendarPatterns.mixedPurpleDaysCount}
-                          </span>
+                          <CountUpNumber
+                            value={snapshot.calendarPatterns.mixedPurpleDaysCount}
+                            delayMs={260}
+                            durationMs={750}
+                            className="text-xl font-bold font-mono text-purple-300 shrink-0"
+                          />
                         </motion.div>
 
                         <motion.div
                           initial={{ opacity: 0, x: -16 }}
                           animate={{ opacity: 1, x: 0 }}
-                          transition={{ delay: 0.24 }}
+                          transition={{ delay: 0.3 }}
                           className="p-3.5 rounded-2xl bg-black/30 border border-amber-400/30 flex items-center justify-between gap-3 overflow-hidden"
                         >
                           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1648,14 +1781,17 @@ export const SemesterWrapPage: React.FC = () => {
                               <div className="text-sm font-bold truncate">Full-Day Cancelled</div>
                               <div className="text-xs text-white/60 break-words">
                                 {snapshot.calendarPatterns.fullCancelledDaysCount > 0
-                                  ? "Maze hi maze — every single class off!"
+                                  ? "Every class called off — an unexpected day off."
                                   : "Not a single full-day cancellation yet."}
                               </div>
                             </div>
                           </div>
-                          <span className="text-xl font-bold font-mono text-amber-300 shrink-0">
-                            {snapshot.calendarPatterns.fullCancelledDaysCount}
-                          </span>
+                          <CountUpNumber
+                            value={snapshot.calendarPatterns.fullCancelledDaysCount}
+                            delayMs={320}
+                            durationMs={750}
+                            className="text-xl font-bold font-mono text-amber-300 shrink-0"
+                          />
                         </motion.div>
 
                         <motion.div
@@ -1702,19 +1838,98 @@ export const SemesterWrapPage: React.FC = () => {
                     </>
                   )}
 
-                  {/* SLIDE 6: CLASS MISSING PATTERN (Animated Progress Bars + BEST/PEAK MISS + Risk Slots) */}
+                  {/* SLIDE 6: BITCHORD-STYLE STREAK HEATMAP GRID */}
                   {currentSlide === 6 && (() => {
+                    const streakLen = snapshot.calendarPatterns.bestGreenStreak.length;
+                    const topMonth = [...snapshot.months].sort((a, b) => b.pct - a.pct)[0];
+                    const semEvents = useCacheStore.getState().semester?.events || [];
+                    const commEv = Array.isArray(semEvents)
+                      ? semEvents.find((e: any) => /commencement\s+of\s+classes/i.test(String(e?.title || "")))
+                      : null;
+                    const resolvedCommencement =
+                      snapshot.semester.commencementDate ||
+                      (commEv?.date ? String(commEv.date).slice(0, 10) : "") ||
+                      String(snapshot.semester.startDate || "").slice(0, 10);
+                    return (
+                      <>
+                        <ConfettiBurst delayMs={520} count={36} paused={isPaused} />
+                        <div className="space-y-1.5 relative z-10">
+                          <KineticText
+                            text="Your longest green streak was"
+                            className="text-2xl sm:text-3xl font-bold leading-tight"
+                          />
+                          <SlamReveal delay={0.18} fromScale={1.8} className="inline-block">
+                            <div className="text-4xl sm:text-5xl font-black tracking-tight text-[#6ee755] leading-none mt-1">
+                              <CountUpNumber
+                                value={streakLen}
+                                delayMs={200}
+                                durationMs={750}
+                              />{" "}
+                              {streakLen === 1 ? "Day" : "Days"}
+                            </div>
+                          </SlamReveal>
+                          {snapshot.calendarPatterns.bestGreenStreak.startDate && (
+                            <motion.div
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              transition={{ delay: 0.35 }}
+                              className="text-xs font-mono text-emerald-200/80 pt-1"
+                            >
+                              {snapshot.calendarPatterns.bestGreenStreak.startDate} → {snapshot.calendarPatterns.bestGreenStreak.endDate}
+                            </motion.div>
+                          )}
+                        </div>
+
+                        <div className="my-auto py-3 relative z-10">
+                          <SemesterHeatmapGrid
+                            startDate={snapshot.semester.startDate}
+                            endDate={snapshot.semester.endDate}
+                            commencementDate={resolvedCommencement}
+                            lastTeachingDate={snapshot.semester.lastTeachingDate || snapshot.semester.cutoffIso}
+                            peakDate={snapshot.calendarPatterns.bestGreenStreak.endDate || snapshot.calendarPatterns.bestGreenStreak.startDate}
+                            months={snapshot.months}
+                            bestStreakLen={streakLen}
+                          />
+                        </div>
+
+                        <motion.div
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ delay: 0.42 }}
+                          className="space-y-1 relative z-10"
+                        >
+                          <div className="text-sm font-semibold text-white">
+                            {snapshot.calendarPatterns.perfectDaysCount} full 100% green days logged
+                          </div>
+                          <div className="text-xs text-white/70">
+                            {topMonth
+                              ? `Peak consistency in ${topMonth.label} (${topMonth.pct}% attended).`
+                              : "Every green cell marks a 100% attended day."}
+                          </div>
+                          {(resolvedCommencement || snapshot.semester.lastTeachingDate) && (
+                            <div className="text-[11px] font-mono text-sky-300/90 pt-0.5">
+                              {resolvedCommencement ? `Commencement: ${resolvedCommencement}` : ""}
+                              {resolvedCommencement && snapshot.semester.lastTeachingDate ? " · " : ""}
+                              {snapshot.semester.lastTeachingDate ? `Last Teaching Day: ${snapshot.semester.lastTeachingDate}` : ""}
+                            </div>
+                          )}
+                        </motion.div>
+                      </>
+                    );
+                  })()}
+
+                  {/* SLIDE 7: CLASS MISSING PATTERN (Animated Progress Bars + BEST/PEAK MISS + Risk Slots) */}
+                  {currentSlide === 7 && (() => {
                     const bestDay = [...snapshot.missingPatterns.weekdays].sort((a, b) => b.attendPct - a.attendPct)[0]?.day;
                     const worstDay = [...snapshot.missingPatterns.weekdays].sort((a, b) => b.missPct - a.missPct)[0]?.day;
                     return (
                       <>
-                        <motion.div
-                          initial={{ opacity: 0, y: 12 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.4 }}
-                        >
-                          <h2 className="text-2xl font-bold leading-tight">{copy.missingPatternHeadline}</h2>
-                        </motion.div>
+                        <div>
+                          <KineticText
+                            text={copy.missingPatternHeadline}
+                            className="text-2xl font-bold leading-tight"
+                          />
+                        </div>
 
                         <div className="space-y-2.5 my-auto py-2">
                           {snapshot.missingPatterns.weekdays.map((w, idx) => {
@@ -1784,8 +1999,8 @@ export const SemesterWrapPage: React.FC = () => {
                     );
                   })()}
 
-                  {/* SLIDE 7: AUTO-PLAYING REMARKS ROAST DECK (All Logged Remarks) */}
-                  {currentSlide === 7 && (() => {
+                  {/* SLIDE 8: AUTO-PLAYING REMARKS ROAST DECK (All Logged Remarks) */}
+                  {currentSlide === 8 && (() => {
                     const displayRemarks = snapshot.remarksTape;
                     const focusedRemark =
                       displayRemarks[activeRemarkIdx]?.text ||
@@ -1822,7 +2037,7 @@ export const SemesterWrapPage: React.FC = () => {
                           {displayRemarks.length > 0 ? (
                             <div
                               data-interactive={displayRemarks.length > 5 ? "true" : undefined}
-                              className="space-y-1.5 max-h-[260px] sm:max-h-[310px] overflow-y-auto pr-1"
+                              className="space-y-1.5 max-h-[260px] sm:max-h-[310px] overflow-y-auto no-scrollbar pr-1"
                             >
                               {displayRemarks.map((r, i) => {
                                 const isActive = i === activeRemarkIdx;
@@ -1898,52 +2113,80 @@ export const SemesterWrapPage: React.FC = () => {
                     );
                   })()}
 
-                  {/* SLIDE 8: PERSONA & BIT-CHORD POSTER */}
-                  {currentSlide === 8 && (
+                  {/* SLIDE 9: PERSONA & BIT-CHORD POSTER */}
+                  {currentSlide === 9 && (() => {
+                    const finalePctDecimals = String(snapshot.totals.percentage).includes(".")
+                      ? String(snapshot.totals.percentage).split(".")[1].length
+                      : 0;
+                    return (
                     <>
+                      <ConfettiBurst delayMs={420} count={48} paused={isPaused} />
                       <motion.div
                         initial={{ opacity: 0, y: 12 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4 }}
-                        className="flex items-center justify-between gap-3"
+                        className="flex items-center justify-between gap-3 relative z-10"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[10px] font-mono uppercase text-white/55 truncate">
                             {copy.archetypeBadge}
                           </div>
-                          <h2 className="text-2xl font-bold leading-tight break-words">{copy.archetypeTitle}</h2>
+                          <KineticText
+                            text={copy.archetypeTitle}
+                            className="text-2xl font-bold leading-tight break-words"
+                          />
                         </div>
                         {avatarUrl && !avatarFailed && (
-                          <motion.img
-                            initial={{ scale: 0.8, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            transition={{ type: "spring", stiffness: 250, damping: 18, delay: 0.1 }}
-                            src={avatarUrl}
-                            alt={snapshot.user.name}
-                            referrerPolicy="no-referrer"
-                            onError={() => setAvatarFailed(true)}
-                            className="w-12 h-12 rounded-full object-cover border border-white/25 shrink-0"
-                          />
+                          <div className="relative shrink-0 flex items-center justify-center">
+                            <OrbitRings
+                              color="#fda4af"
+                              size={74}
+                              paused={isPaused}
+                              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-0"
+                            />
+                            <motion.img
+                              initial={{ scale: 0.8, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={{ type: "spring", stiffness: 250, damping: 18, delay: 0.14 }}
+                              src={avatarUrl}
+                              alt={snapshot.user.name}
+                              referrerPolicy="no-referrer"
+                              onError={() => setAvatarFailed(true)}
+                              className="w-12 h-12 rounded-full object-cover border border-white/25 relative z-10"
+                            />
+                          </div>
                         )}
                       </motion.div>
 
                       <motion.div
                         initial={{ opacity: 0, scale: 0.94, y: 14 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
-                        transition={{ duration: 0.45, delay: 0.14 }}
-                        className="rounded-3xl p-4 bg-black/40 border border-white/15 space-y-3 my-auto overflow-hidden"
+                        transition={{ duration: 0.45, delay: 0.16 }}
+                        className="rounded-3xl p-4 bg-black/40 border border-white/15 space-y-3 my-auto overflow-hidden relative z-10"
                       >
                         <div className="grid grid-cols-2 gap-3 pb-3 border-b border-white/10">
                           <div>
                             <div className="text-[10px] text-white/55 uppercase">So Far</div>
-                            <div className="text-3xl font-bold font-mono text-[#b7f357]">{snapshot.totals.percentage}%</div>
+                            <CountUpNumber
+                              value={snapshot.totals.percentage}
+                              decimals={finalePctDecimals}
+                              suffix="%"
+                              delayMs={260}
+                              durationMs={850}
+                              className="text-3xl font-bold font-mono text-[#b7f357]"
+                            />
                             <div className="text-[11px] text-white/60 font-mono">
                               {snapshot.totals.present}/{snapshot.totals.conducted} classes
                             </div>
                           </div>
                           <div>
                             <div className="text-[10px] text-white/55 uppercase">Remaining</div>
-                            <div className="text-3xl font-bold font-mono text-white">{snapshot.forecast.remainingClasses}</div>
+                            <CountUpNumber
+                              value={snapshot.forecast.remainingClasses}
+                              delayMs={320}
+                              durationMs={850}
+                              className="text-3xl font-bold font-mono text-white"
+                            />
                             <div className="text-[11px] text-white/60 font-mono">
                               {snapshot.forecast.maxSafeBunksAcrossRemaining} safe bunks
                             </div>
@@ -1970,12 +2213,13 @@ export const SemesterWrapPage: React.FC = () => {
                         onPointerDown={(e) => e.stopPropagation()}
                         onPointerUp={(e) => e.stopPropagation()}
                         onClick={(e) => openShareModal(e)}
-                        className="w-full py-3.5 rounded-2xl bg-white text-black font-bold text-xs cursor-pointer hover:bg-white/90 transition"
+                        className="w-full py-3.5 rounded-2xl bg-white text-black font-bold text-xs cursor-pointer hover:bg-white/90 transition relative z-10"
                       >
                         Create Share Card →
                       </motion.button>
                     </>
-                  )}
+                    );
+                  })()}
                   </motion.div>
                 </AnimatePresence>
               </div>

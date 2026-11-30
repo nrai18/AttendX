@@ -257,11 +257,15 @@ export function getOffDayEventForDate(
     if (typeLower === "holiday" || lowerTitle.includes("holiday")) {
       return { title: e.title || "Holiday", isExam: false };
     }
-    if (lowerTitle.includes("vacation") || lowerTitle.includes("break")) {
+    if (
+      typeLower === "vacation" ||
+      lowerTitle.includes("vacation") ||
+      lowerTitle.includes("break")
+    ) {
       return { title: e.title || "Break", isExam: false };
     }
     if (
-      typeLower === "exam" ||
+      ["exam", "midsem", "endsem"].includes(typeLower) ||
       /\b(midsem|mid[\s-]?sem|midterm|mid[\s-]?term|endsem|end[\s-]?sem|exam)\b/i.test(
         lowerTitle,
       )
@@ -374,9 +378,11 @@ export class NotificationService {
         if (useAuthStore.getState().isAuthenticated) {
           const lastSynced = localStorage.getItem(this.SYNCED_FCM_TOKEN_KEY);
           if (lastSynced !== token.value) {
-            await api.patch("/users/me", { fcmToken: token.value });
-            localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token.value);
-            console.log("[FCM] Successfully synced FCM token to backend.");
+            const res = await api.patch("/users/me", { fcmToken: token.value });
+            if (!res?.data?._queued) {
+              localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token.value);
+              console.log("[FCM] Successfully synced FCM token to backend.");
+            }
           }
         }
       } catch (error) {
@@ -407,8 +413,16 @@ export class NotificationService {
         const type = String(
           data.type || data.notification_type || "",
         ).toLowerCase();
+        const isClassroomPush =
+          type.includes("classroom") ||
+          type.includes("announcement") ||
+          type.includes("poll") ||
+          type === "broadcast";
         const classroomId = String(
-          data.classroomId || data.classroom_id || data.id || "",
+          data.classroomId ||
+            data.classroom_id ||
+            (isClassroomPush ? data.id : "") ||
+            "",
         );
         const title =
           notification.title || data.pushTitle || data.title || "Notification";
@@ -558,8 +572,16 @@ export class NotificationService {
         const type = String(
           data.type || data.notification_type || "",
         ).toLowerCase();
+        const isClassroomPush =
+          type.includes("classroom") ||
+          type.includes("announcement") ||
+          type.includes("poll") ||
+          type === "broadcast";
         const classroomId = String(
-          data.classroomId || data.classroom_id || data.id || "",
+          data.classroomId ||
+            data.classroom_id ||
+            (isClassroomPush ? data.id : "") ||
+            "",
         );
         const targetRoute =
           data.route ||
@@ -719,16 +741,19 @@ export class NotificationService {
   }
 
   static async syncFcmToken(force = false) {
+    if (!useAuthStore.getState().isAuthenticated) return;
     const token = localStorage.getItem("fcm_token");
     if (token) {
       try {
         const lastSynced = localStorage.getItem(this.SYNCED_FCM_TOKEN_KEY);
         if (!force && lastSynced === token) return;
-        await api.patch("/users/me", { fcmToken: token });
-        localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token);
-        console.log(
-          "[FCM] Successfully synced FCM token to backend after login.",
-        );
+        const res = await api.patch("/users/me", { fcmToken: token });
+        if (!res?.data?._queued) {
+          localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token);
+          console.log(
+            "[FCM] Successfully synced FCM token to backend after login.",
+          );
+        }
       } catch (error) {
         console.error("[FCM] Failed to sync FCM token:", error);
       }
@@ -1106,6 +1131,13 @@ export class NotificationService {
                 return;
               }
               localStorage.removeItem("attendx_pending_mute_request");
+              try {
+                if (action.notification?.id !== undefined) {
+                  await LocalNotifications.cancel({
+                    notifications: [{ id: Number(action.notification.id) }],
+                  });
+                }
+              } catch {}
 
               // Pinned notification triggered below; no duplicate web toast needed
               await this.triggerPinnedClassMute(
@@ -1380,6 +1412,8 @@ export class NotificationService {
       title: ev.title || "Event",
       type: ev.eventType || "academic",
       eventType: ev.eventType || "academic",
+      isHolidayList: Boolean(ev.isHolidayList),
+      isHoliday: Boolean(ev.isHoliday),
       date: ev.date ? ev.date.split("T")[0] + "T00:00:00" : "",
       endDate: ev.endDate ? ev.endDate.split("T")[0] + "T00:00:00" : undefined,
       description: ev.description,
@@ -1597,6 +1631,7 @@ export class NotificationService {
         return;
       }
 
+      if (!useAuthStore.getState().isAuthenticated) return;
       // 2. Sync fresh semester, timetable, events, subject stats, and assignments when online
       await this.syncProactiveNotificationSources(force);
 
@@ -1640,6 +1675,7 @@ export class NotificationService {
   }
 
   private static async _executeAutoScheduleFromTimetable(): Promise<void> {
+    if (!useAuthStore.getState().isAuthenticated) return;
     try {
       await this.waitForStoreHydration(2000);
       let activeSemester =
@@ -1730,10 +1766,7 @@ export class NotificationService {
       const allEvents = [...events];
       const cutoffIso = getInstructionalCutoffIso(allEvents, activeSemester);
 
-      // If both slots and events are completely empty, nothing to schedule
-      if (slots.length === 0 && allEvents.length === 0) return;
-
-      // Purge any previously scheduled native class reminders + LocalNotifications before re-syncing
+      // Always purge previously scheduled native class reminders + LocalNotifications before re-syncing
       try {
         const { cancelAllNativeClassReminders } = await import("../lib/ringer");
         await cancelAllNativeClassReminders();
@@ -1778,6 +1811,8 @@ export class NotificationService {
           notifications: Array.from(cancelIds).map((id) => ({ id })),
         });
       }
+
+      if (slots.length === 0 && allEvents.length === 0) return;
 
       const today = startOfDay(new Date());
       let scheduledCount = 0;
@@ -1915,9 +1950,24 @@ export class NotificationService {
             continue;
           }
 
-          // 2. Exam & Event / Holiday Notifications (Exams never mislabeled as Holidays)
+          // 2. Exam, Vacation, Fest & Holiday Notifications (multi-day events show Day X/Y & varied copy without flooding DB)
           const cleanHolidayName = (e.title || "Event").trim();
           const baseHolidayId = getHolidayNotificationId(currentIso);
+          const evStart = e.date ? startOfDay(parseLocalDate(e.date)) : currentDay;
+          const evEnd = e.endDate ? startOfDay(parseLocalDate(e.endDate)) : evStart;
+          const totalSpanDays = Math.max(
+            1,
+            Math.round((evEnd.getTime() - evStart.getTime()) / 86400000) + 1,
+          );
+          const dayNum = Math.max(
+            1,
+            Math.round((currentDay.getTime() - evStart.getTime()) / 86400000) + 1,
+          );
+          const isMultiDay = totalSpanDays > 1;
+          const isLastSpanDay = isMultiDay && dayNum === totalSpanDays;
+          const isFestEvent = /\b(fest|mridang|yalgaar|cultural|techfest|sports|carnival|concert)\b/i.test(
+            lowerTitle,
+          );
 
           if (isExamEvent) {
             const morningExamTime = setMinutes(setHours(currentDay, 8), 0);
@@ -1926,12 +1976,24 @@ export class NotificationService {
                 HOLIDAY_NOTIF_START_ID +
                 (((baseHolidayId - HOLIDAY_NOTIF_START_ID) + eventNotifIndex) %
                   5000);
+              const examTitle = isMultiDay
+                ? `\uD83D\uDCDD ${cleanHolidayName} — Day ${dayNum}/${totalSpanDays}`
+                : `\uD83D\uDCDD Exam Today: ${cleanHolidayName}`;
+              const examBody = isMultiDay
+                ? dayNum === 1
+                  ? `${cleanHolidayName} begins today (Day 1 of ${totalSpanDays}). Regular classes are off — best of luck!`
+                  : isLastSpanDay
+                    ? `Final day (Day ${dayNum}/${totalSpanDays}) of ${cleanHolidayName}. Finish strong today!`
+                    : `Day ${dayNum} of ${totalSpanDays} underway. Regular classes are off — stay focused!`
+                : specialMessage;
               notificationsToSchedule.push({
                 id: examNotifId,
-                title: `\uD83D\uDCDD Exam Today: ${cleanHolidayName}`,
-                body: specialMessage,
-                largeBody: `\uD83D\uDCDD ${cleanHolidayName}\n\n${specialMessage}`,
-                summaryText: "Exam Reminder",
+                title: examTitle,
+                body: examBody,
+                largeBody: `\uD83D\uDCDD ${cleanHolidayName}${isMultiDay ? ` (Day ${dayNum} of ${totalSpanDays})` : ""}\n\n${examBody}`,
+                summaryText: isMultiDay
+                  ? `Exam Day ${dayNum}/${totalSpanDays}`
+                  : "Exam Reminder",
                 smallIcon: "ic_stat_attendx",
                 largeIcon: "attendx_notification_icon",
                 iconColor: "#F43F5E",
@@ -1958,9 +2020,11 @@ export class NotificationService {
                     5000);
                 notificationsToSchedule.push({
                   id: eveId,
-                  title: `\uD83D\uDCDD Exam Tomorrow: ${cleanHolidayName}`,
+                  title: isMultiDay
+                    ? `\uD83D\uDCDD ${cleanHolidayName} (Day ${dayNum}) Tomorrow`
+                    : `\uD83D\uDCDD Exam Tomorrow: ${cleanHolidayName}`,
                   body: "Classes are off — review notes, admit details, and get a good rest tonight.",
-                  largeBody: `\uD83D\uDCDD Upcoming Exam Tomorrow\n\n${cleanHolidayName} starts tomorrow (${currentIso}). Best of luck!`,
+                  largeBody: `\uD83D\uDCDD Upcoming Exam Tomorrow\n\n${cleanHolidayName}${isMultiDay ? ` — Day ${dayNum}/${totalSpanDays}` : ""} is tomorrow (${currentIso}). Best of luck!`,
                   summaryText: "Exam Prep Reminder",
                   smallIcon: "ic_stat_attendx",
                   largeIcon: "attendx_notification_icon",
@@ -1980,26 +2044,66 @@ export class NotificationService {
             continue;
           }
 
+          // For long multi-day vacations (>2 days), notify only on Day 1 and the Final Day so it doesn't spam daily
+          if (isBreakEvent && totalSpanDays > 2 && dayNum !== 1 && !isLastSpanDay) {
+            continue;
+          }
+
           const notifyTime = setHours(currentDay, 8);
           if (notifyTime.getTime() > Date.now()) {
             const notifId =
               HOLIDAY_NOTIF_START_ID +
               (((baseHolidayId - HOLIDAY_NOTIF_START_ID) + eventNotifIndex) %
                 5000);
+            const eventTitle = isBreakEvent
+              ? isMultiDay
+                ? dayNum === 1
+                  ? `\uD83C\uDF34 ${cleanHolidayName} Begins (${totalSpanDays} Days)`
+                  : isLastSpanDay
+                    ? `\uD83C\uDF34 ${cleanHolidayName} — Final Day (${dayNum}/${totalSpanDays})`
+                    : `\uD83C\uDF34 ${cleanHolidayName} — Day ${dayNum}/${totalSpanDays}`
+                : `\uD83C\uDF34 Vacation: ${cleanHolidayName}`
+              : isHolidayEvent
+                ? isMultiDay
+                  ? `\uD83C\uDF89 ${cleanHolidayName} — Day ${dayNum}/${totalSpanDays}`
+                  : `\uD83C\uDF89 Holiday: ${cleanHolidayName}`
+                : isMultiDay
+                  ? `${isFestEvent ? "\uD83C\uDF8A" : "\uD83D\uDCC6"} ${cleanHolidayName} — Day ${dayNum}/${totalSpanDays}`
+                  : `${isFestEvent ? "\uD83C\uDF8A" : "\uD83D\uDCC6"} Event: ${cleanHolidayName}`;
+
+            const eventBody = isBreakEvent && isMultiDay
+              ? dayNum === 1
+                ? `${cleanHolidayName} starts today (${totalSpanDays} days off). Enjoy your break!`
+                : isLastSpanDay
+                  ? `Final day of ${cleanHolidayName} (${dayNum}/${totalSpanDays}). Get ready for classes resuming soon!`
+                  : `Day ${dayNum} of ${totalSpanDays} — enjoy your vacation!`
+              : isMultiDay
+                ? dayNum === 1
+                  ? `Day 1 of ${totalSpanDays} begins today! ${specialMessage}`
+                  : isLastSpanDay
+                    ? `Final day (${dayNum}/${totalSpanDays}) of ${cleanHolidayName}. ${specialMessage}`
+                    : `Day ${dayNum} of ${totalSpanDays} is live today! ${specialMessage}`
+                : specialMessage;
+
             notificationsToSchedule.push({
               id: notifId,
-              title:
-                isHolidayEvent || isBreakEvent
-                  ? "\ud83c\udf89 Holiday: " + cleanHolidayName
-                  : "\ud83d\udcc6 Event: " + cleanHolidayName,
-              body: specialMessage,
-              largeBody: "\u2728 " + cleanHolidayName + "\n\n" + specialMessage,
-              summaryText: isHolidayEvent || isBreakEvent
-                ? "Holiday Event"
-                : "Calendar Event",
+              title: eventTitle,
+              body: eventBody,
+              largeBody: `${isBreakEvent ? "\uD83C\uDF34" : "\u2728"} ${cleanHolidayName}${isMultiDay ? ` (Day ${dayNum} of ${totalSpanDays})` : ""}\n\n${eventBody}`,
+              summaryText: isBreakEvent
+                ? isMultiDay
+                  ? `Vacation • Day ${dayNum}/${totalSpanDays}`
+                  : "Vacation"
+                : isHolidayEvent
+                  ? isMultiDay
+                    ? `Holiday • Day ${dayNum}/${totalSpanDays}`
+                    : "Holiday Event"
+                  : isMultiDay
+                    ? `Event • Day ${dayNum}/${totalSpanDays}`
+                    : "Calendar Event",
               smallIcon: "ic_stat_attendx",
               largeIcon: "attendx_notification_icon",
-              iconColor: isHolidayEvent || isBreakEvent ? "#10B981" : "#3B82F6",
+              iconColor: isHolidayEvent || isBreakEvent ? "#10B981" : isFestEvent ? "#A855F7" : "#3B82F6",
               channelId: "class_alerts",
               extra: {
                 type: "calendar_event",
@@ -2030,6 +2134,16 @@ export class NotificationService {
           return st === "off" || st === "cancelled";
         });
         const offOrCancelledIds = new Set(offItems.map((item) => String(item.id)));
+        const rescheduledOriginalSlotIds = new Set(
+          agendaList
+            .map((item) => (item?.originalSlotId ? String(item.originalSlotId) : ""))
+            .filter(Boolean),
+        );
+        const agendaSlotIds = new Set(
+          agendaList
+            .filter((item) => item?.type === "slot" && item?.id)
+            .map((item) => String(item.id)),
+        );
         const offOrCancelledKeys = new Set(
           offItems.map(
             (item) =>
@@ -2038,6 +2152,8 @@ export class NotificationService {
         );
         const isSlotMarkedOff = (s: any) =>
           offOrCancelledIds.has(String(s.id)) ||
+          rescheduledOriginalSlotIds.has(String(s.id)) ||
+          (agendaList.length > 0 && agendaSlotIds.size > 0 && !agendaSlotIds.has(String(s.id))) ||
           offOrCancelledKeys.has(
             `${s?.subjectId || s?.subject?.id || ""}_${String(s?.startTime || "").slice(0, 5)}`,
           );
@@ -2843,8 +2959,11 @@ export class NotificationService {
       );
       for (let i = 0; i < weeklyDates.length; i++) {
         const notifyDate = weeklyDates[i];
-        const endOfWeekDay = addDays(notifyDate, -1);
-        const startOfWeekDay = addDays(endOfWeekDay, -6);
+        const endOfWeekDay = startOfDay(addDays(notifyDate, -1));
+        const startOfWeekDay = startOfDay(addDays(endOfWeekDay, -6));
+        if (cutoffIso && formatLocalDate(startOfWeekDay) > cutoffIso) {
+          continue;
+        }
         const weekEvents = allEvents.filter((e) => {
           if (!e.date) return false;
           const start = parseLocalDate(e.date);
@@ -2898,6 +3017,9 @@ export class NotificationService {
       );
       for (let i = 0; i < monthlyDates.length; i++) {
         const notifyDate = monthlyDates[i];
+        if (cutoffIso && formatLocalDate(addDays(notifyDate, -31)) > cutoffIso) {
+          continue;
+        }
         notificationsToSchedule.push({
           id: 8820 + i,
           title: "Monthly Attendance Summary",

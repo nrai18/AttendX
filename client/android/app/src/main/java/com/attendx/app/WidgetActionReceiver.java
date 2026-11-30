@@ -62,12 +62,14 @@ public class WidgetActionReceiver extends BroadcastReceiver {
                 int attended = sub.optInt("attended", 0);
                 int total = sub.optInt("total", 0);
                 if (total <= 0 || target <= 0) return "Safe";
-                double ratio = target / 100.0;
-                int canMiss = (int) Math.floor((attended - ratio * total) / ratio);
-                if (canMiss > 1) return canMiss + " Bunks Safe";
-                if (canMiss == 1) return "1 Bunk Safe";
-                if (canMiss == 0) return "Can't Miss Next";
-                int need = (int) Math.ceil((ratio * total - attended) / (1.0 - ratio));
+                if (100.0 * attended >= target * total) {
+                    int canMiss = (int) Math.floor((100.0 * attended - target * total) / target);
+                    if (canMiss > 1) return canMiss + " Bunks Safe";
+                    if (canMiss == 1) return "1 Bunk Safe";
+                    return "Can't Miss Next";
+                }
+                if (target >= 100.0) return "Need Classes";
+                int need = (int) Math.ceil((target * total - 100.0 * attended) / (100.0 - target));
                 return "Need " + Math.max(1, need) + " Classes";
             }
         }

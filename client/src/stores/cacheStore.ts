@@ -76,6 +76,7 @@ export const useCacheStore = create<CacheState>()(
               body: announcement.body || announcement.content || '',
               importance: announcement.importance || 'low',
               isPinned: Boolean(announcement.isPinned && announcement.isPinned !== 'false'),
+              attachmentUrls: Array.isArray(announcement.attachmentUrls) ? announcement.attachmentUrls : [],
               createdAt: announcement.createdAt || new Date().toISOString(),
               createdBy: announcement.createdBy || { name: announcement.authorName || 'Classroom Admin' },
               author: announcement.author || { name: announcement.authorName || 'Classroom Admin' },
@@ -131,7 +132,22 @@ export const useCacheStore = create<CacheState>()(
           return;
         }
 
-        if (url.includes('/ai/chat') && (!responseData?.actions || responseData.actions.length === 0)) {
+        if (url.includes('/ai/chat')) {
+          if (!responseData?.actions || responseData.actions.length === 0) {
+            return;
+          }
+          set((state) => ({
+            today: {},
+            calendar: {},
+            timetable: null,
+            archived_timetables: null,
+            subjects: null,
+            subjects_overview: null,
+            subject_logs: {},
+            all_logs: null,
+            insights: null,
+            mutationVersion: (state.mutationVersion || 0) + 1,
+          }));
           return;
         }
 
@@ -151,7 +167,9 @@ export const useCacheStore = create<CacheState>()(
         }
 
         if (
-          url.includes('/users/reset-') ||
+          url.includes('/users/reset-entire') ||
+          url.includes('/users/reset-all') ||
+          url.includes('/users/reset-account') ||
           url.includes('/semesters') ||
           url.includes('/data/import')
         ) {
@@ -159,9 +177,28 @@ export const useCacheStore = create<CacheState>()(
           return;
         }
 
+        if (url.includes('/users/reset-')) {
+          set((state) => ({
+            today: {},
+            calendar: {},
+            subjects: null,
+            subjects_overview: null,
+            subject_logs: {},
+            all_logs: null,
+            insights: null,
+            mutationVersion: (state.mutationVersion || 0) + 1,
+          }));
+          return;
+        }
+
         if (url.includes('/attendance/')) {
           set((state) => ({
+            today: {},
             calendar: {},
+            subject_logs: {},
+            all_logs: null,
+            subjects: null,
+            subjects_overview: null,
             insights: null,
             mutationVersion: (state.mutationVersion || 0) + 1,
           }));
@@ -184,9 +221,24 @@ export const useCacheStore = create<CacheState>()(
 
         if (url.includes('/timetable/')) {
           set((state) => ({
+            timetable: null,
+            archived_timetables: null,
             today: {},
             calendar: {},
+            subjects: null,
+            subjects_overview: null,
+            subject_logs: {},
+            all_logs: null,
             insights: null,
+            mutationVersion: (state.mutationVersion || 0) + 1,
+          }));
+          return;
+        }
+
+        if (url.includes('/classrooms')) {
+          set((state) => ({
+            classrooms: null,
+            classroom_feeds: {},
             mutationVersion: (state.mutationVersion || 0) + 1,
           }));
           return;
@@ -208,7 +260,10 @@ export const useCacheStore = create<CacheState>()(
           set((state) => ({
             today: {},
             calendar: {},
+            subjects: null,
+            subjects_overview: null,
             subject_logs: {},
+            all_logs: null,
             insights: null,
             mutationVersion: (state.mutationVersion || 0) + 1,
           }));

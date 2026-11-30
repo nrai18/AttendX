@@ -115,12 +115,11 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
   // => X >= (Target * Total - 100 * Attended) / (100 - Target)
   const calculateConsecutiveNeeded = (attended: number, total: number, target: number) => {
     if (total === 0) return 0;
-    const currentPct = (attended / total) * 100;
-    if (currentPct >= target) return 0;
+    if (100 * attended >= target * total) return 0;
     if (target >= 100) return Infinity;
 
-    const numerator = (target / 100) * total - attended;
-    const denominator = 1 - target / 100;
+    const numerator = target * total - 100 * attended;
+    const denominator = 100 - target;
     return Math.max(0, Math.ceil(numerator / denominator));
   };
 
@@ -128,9 +127,8 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
   // Attended / (Total + Y) >= Target / 100
   // => Y <= (100 * Attended - Target * Total) / Target
   const calculateSafeMisses = (attended: number, total: number, target: number) => {
-    if (total === 0) return 0;
-    const currentPct = (attended / total) * 100;
-    if (currentPct < target) return 0;
+    if (total === 0 || target <= 0) return 0;
+    if (100 * attended < target * total) return 0;
 
     const numerator = 100 * attended - target * total;
     const denominator = target;
@@ -201,7 +199,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
       window.removeEventListener("events-updated", handleSync);
       window.removeEventListener("timetable-updated", handleSync);
     };
-  }, []);
+  }, [globalTarget]);
 
 
   // Custom simulation increments per subject: { [subjectId]: { addAttend: number, addMiss: number } }
@@ -324,8 +322,6 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
     setAiInsights(updatedInsights);
     useCacheStore.getState().setCache("insights", updatedInsights);
 
-    window.dispatchEvent(new CustomEvent("attendance-updated"));
-
     // Also update Android native widgets with new target runways
     try {
       const today = new Date();
@@ -348,6 +344,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
         await useAttendanceStore.getState().fetchStats(true);
         await fetchAiInsights(true, newTarget);
       }
+      window.dispatchEvent(new CustomEvent("attendance-updated"));
     } catch (err: any) {
       console.error("[PredictiveAttendance] Failed to update target attendance:", err);
       toast.error(err?.response?.data?.message || "Failed to update target attendance.");
@@ -653,8 +650,9 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
                   </span>
                   , you need to attend{" "}
                   <span className="font-bold text-amber-700 dark:text-amber-400 bg-amber-500/20 dark:bg-amber-500/10 px-2.5 py-1 rounded-md border border-amber-500/30 dark:border-amber-500/20 text-sm">
-                    {overallNeeded} consecutive class
-                    {overallNeeded !== 1 ? "es" : ""}
+                    {overallNeeded === Infinity
+                      ? "all remaining classes (100% unreachable)"
+                      : `${overallNeeded} consecutive class${overallNeeded !== 1 ? "es" : ""}`}
                   </span>
                   .
                 </p>
@@ -777,7 +775,9 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
                 simAddOff = 0;
                 sub.futureBreakdown.forEach((item: any) => {
                   if (item.type === "LOGGED") return;
+                  const key = `${item.date}__${item.type}`;
                   const status =
+                    overrides[key] ||
                     overrides[item.date] ||
                     (item.type === "HELD" ? "PRESENT" : "OFF");
                   if (status === "PRESENT") simAddAttend += item.count;

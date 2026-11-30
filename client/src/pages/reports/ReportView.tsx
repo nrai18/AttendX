@@ -161,10 +161,10 @@ export const ReportView: React.FC = () => {
     for (let i = 6; i >= 0; i--) {
       const d = subDays(today, i);
       const dateStr = format(d, 'yyyy-MM-dd');
-      const dayLogs = logs.filter((l: any) => l.date.startsWith(dateStr));
-      const countable = dayLogs.filter((l: any) => ['present', 'absent', 'medical', 'od'].includes(l.status));
-      const attended = countable.filter((l: any) => ['present', 'medical', 'od'].includes(l.status)).length;
-      const missed = countable.filter((l: any) => l.status === 'absent').length;
+      const dayLogs = logs.filter((l: any) => String(l.date || '').startsWith(dateStr));
+      const countable = dayLogs.filter((l: any) => ['present', 'absent', 'medical', 'od'].includes(String(l.status || '').toLowerCase()));
+      const attended = countable.filter((l: any) => ['present', 'medical', 'od'].includes(String(l.status || '').toLowerCase())).length;
+      const missed = countable.filter((l: any) => String(l.status || '').toLowerCase() === 'absent').length;
       const total = countable.length;
       wAttended += attended;
       wTotal += total;
@@ -193,8 +193,9 @@ export const ReportView: React.FC = () => {
   const { upcomingEvents, pastEvents } = useMemo(() => {
     const today = new Date();
     today.setHours(0,0,0,0);
-    const up = events?.filter((e: any) => isAfter(parseISO(e.date), today) || differenceInCalendarDays(parseISO(e.date), today) === 0).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) || [];
-    const past = events?.filter((e: any) => isBefore(parseISO(e.date), today) && differenceInCalendarDays(today, parseISO(e.date)) <= 30 && differenceInCalendarDays(parseISO(e.date), today) !== 0).sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime()) || [];
+    const validEvents = (events || []).filter((e: any) => typeof e?.date === 'string' && e.date.trim().length > 0 && !isNaN(parseISO(e.date).getTime()));
+    const up = validEvents.filter((e: any) => isAfter(parseISO(e.date), today) || differenceInCalendarDays(parseISO(e.date), today) === 0).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    const past = validEvents.filter((e: any) => isBefore(parseISO(e.date), today) && differenceInCalendarDays(today, parseISO(e.date)) <= 30 && differenceInCalendarDays(parseISO(e.date), today) !== 0).sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
     return { upcomingEvents: up, pastEvents: past };
   }, [events]);
 
@@ -285,20 +286,20 @@ export const ReportView: React.FC = () => {
           </motion.div>
 
           {/* KPI Cards */}
-          <motion.div variants={itemVariants} className={`\${cardClasses} flex flex-col justify-center`}>
+          <motion.div variants={itemVariants} className={`${cardClasses} flex flex-col justify-center`}>
             <h3 className="text-xs font-bold uppercase tracking-widest opacity-60 mb-2">Past 7 Days</h3>
             <div className="text-4xl font-black text-[#74313A] dark:text-[#EED3CF] font-mono mb-1">{weeklyStats.pct}%</div>
             <p className="text-sm font-medium opacity-75">{weeklyStats.attended} attended / {weeklyStats.missed} missed</p>
           </motion.div>
 
-          <motion.div variants={itemVariants} className={`\${cardClasses} flex flex-col justify-center`}>
+          <motion.div variants={itemVariants} className={`${cardClasses} flex flex-col justify-center`}>
             <h3 className="text-xs font-bold uppercase tracking-widest opacity-60 mb-2">Past 30 Days</h3>
             <div className="text-4xl font-black text-[#74313A] dark:text-[#EED3CF] font-mono mb-1">{monthlyStats.pct}%</div>
             <p className="text-sm font-medium opacity-75">{monthlyStats.attended} attended / {monthlyStats.missed} missed</p>
           </motion.div>
 
           {/* Area Chart */}
-          <motion.div variants={itemVariants} className={`\${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
+          <motion.div variants={itemVariants} className={`${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
             <div className="flex items-center gap-3 mb-6">
               <div className="w-10 h-10 rounded-full bg-[#74313A]/10 text-[#74313A] dark:bg-[#EED3CF]/10 dark:text-[#EED3CF] flex items-center justify-center">
                 <Activity className="w-5 h-5" />
@@ -324,7 +325,7 @@ export const ReportView: React.FC = () => {
             </div>
           </motion.div>
 
-          <motion.div variants={itemVariants} className={`\${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
+          <motion.div variants={itemVariants} className={`${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
             <div className="flex items-center gap-3 mb-6">
               <div className="w-10 h-10 rounded-full bg-[#D35C6D]/10 text-[#D35C6D] flex items-center justify-center">
                 <BarChart3 className="w-5 h-5" />
@@ -346,7 +347,7 @@ export const ReportView: React.FC = () => {
             </div>
           </motion.div>
 
-          <motion.div variants={itemVariants} className={`\${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
+          <motion.div variants={itemVariants} className={`${cardClasses} col-span-1 md:col-span-2 lg:col-span-3`}>
             <div className="flex items-center gap-3 mb-6">
               <div className="w-10 h-10 rounded-full bg-[#EED3CF]/20 text-[#74313A] dark:bg-[#7E2430]/30 dark:text-[#EED3CF] flex items-center justify-center">
                 <CalendarIcon className="w-5 h-5" />

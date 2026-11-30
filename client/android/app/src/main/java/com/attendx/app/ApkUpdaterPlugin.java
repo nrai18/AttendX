@@ -157,12 +157,10 @@ public class ApkUpdaterPlugin extends Plugin {
             return;
         }
 
-        if (isDownloading.get()) {
+        if (!isDownloading.compareAndSet(false, true)) {
             call.reject("A download is already in progress.");
             return;
         }
-
-        isDownloading.set(true);
         cancelRequested.set(false);
 
         new Thread(() -> {

@@ -1,11 +1,12 @@
 import React from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Capacitor } from "@capacitor/core";
 import { api } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
 import { Plus, LogOut, Sun, Moon, Loader2, Lock } from "lucide-react";
 import { Button } from "../ui/button";
 import { useAttendanceStore } from "../../stores/attendanceStore";
+import { useCacheStore } from "../../stores/cacheStore";
 import { useThemeStore } from "../../stores/themeStore";
 import { useAppLockStore } from "../../stores/appLockStore";
 import { SoundFX } from "../../utils/soundEffects";
@@ -13,6 +14,7 @@ import { hapticLight, hapticMedium, hapticWarning } from "../../utils/haptics";
 import { UpdateSnoozedIndicator } from "../updates/UpdateSnoozedIndicator";
 import { UpdateManager } from "../../services/updater/updateManager";
 import { nativeUpdater } from "../../services/updater/nativeUpdater";
+import { ReplayYearPill } from "../wrap/WrapMotionPrimitives";
 
 interface TopBarProps {
   title?: string;
@@ -44,6 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const user = useAuthStore((state) => state.user);
   const logout = useAuthStore((state) => state.logout);
   const location = useLocation();
+  const navigate = useNavigate();
   const isReports = location.pathname.startsWith("/report");
   const isSemester = location.pathname.startsWith("/semester");
   const isSubjects = location.pathname === "/subjects" || location.pathname.startsWith("/subjects/");
@@ -60,12 +63,54 @@ export const TopBar: React.FC<TopBarProps> = ({
     await logout();
   };
   
-  const { overallPercentage, hasActiveSemester, isLoading: attLoading, totalClasses, subjects } = useAttendanceStore();
+  const { overallPercentage, hasActiveSemester, isLoading: attLoading, totalClasses, subjects, events: attEvents } = useAttendanceStore();
+  const cacheSemester = useCacheStore((state) => state.semester);
+  const cacheTimetable = useCacheStore((state) => state.timetable);
   const targetPercentage = user?.targetAttendance ?? 75;
   const { theme, toggleTheme } = useThemeStore();
   const isPasscodeEnabled = useAppLockStore((state) => state.isEnabled);
   const lockNow = useAppLockStore((state) => state.lockNow);
   const isWrapOrWhatsNew = location.pathname.startsWith("/wrap") || location.pathname.startsWith("/replay") || location.pathname.startsWith("/whats-new");
+
+  // Show TopBar Replay pill only at the ending of the semester (Nov–Dec / May–Jun or final weeks before Last Teaching Day / semester end)
+  const { showReplayPill, replayYear } = React.useMemo(() => {
+    if (!hasActiveSemester || totalClasses <= 0 || isWrapOrWhatsNew) {
+      return { showReplayPill: false, replayYear: new Date().getFullYear() };
+    }
+    const now = new Date();
+    const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const activeSem = cacheSemester?.activeSemester || cacheTimetable?.activeSemester;
+    const events = cacheSemester?.events || attEvents || [];
+
+    const endRaw = activeSem?.endDate ? String(activeSem.endDate).split("T")[0] : "";
+    const endDt = endRaw ? new Date(`${endRaw}T00:00:00`) : null;
+    const yearFromSem = endDt && !isNaN(endDt.getTime()) ? endDt.getFullYear() : now.getFullYear();
+
+    const ltdEvent = Array.isArray(events)
+      ? events.find((e: any) =>
+          /\b(last\s*(teaching|working)\s*day|end\s*of\s*classes)\b/i.test(String(e?.title || "")),
+        )
+      : null;
+    const ltdRaw = ltdEvent?.date ? String(ltdEvent.date).split("T")[0] : "";
+    const ltdDt = ltdRaw ? new Date(`${ltdRaw}T00:00:00`) : null;
+
+    const DAY_MS = 86400000;
+    const isNearLtd =
+      ltdDt && !isNaN(ltdDt.getTime())
+        ? todayMs >= ltdDt.getTime() - 21 * DAY_MS
+        : false;
+    const isNearSemEnd =
+      endDt && !isNaN(endDt.getTime())
+        ? todayMs >= endDt.getTime() - 45 * DAY_MS && todayMs <= endDt.getTime() + 14 * DAY_MS
+        : false;
+    const month = now.getMonth(); // 0-indexed: May=4, Jun=5, Nov=10, Dec=11
+    const isEndingMonth = month === 4 || month === 5 || month === 10 || month === 11;
+
+    return {
+      showReplayPill: Boolean(isNearLtd || isNearSemEnd || (!endDt && !ltdDt && isEndingMonth)),
+      replayYear: yearFromSem,
+    };
+  }, [hasActiveSemester, totalClasses, isWrapOrWhatsNew, cacheSemester, cacheTimetable, attEvents]);
 
   // Route-specific styling
   const headerBg = isWrapOrWhatsNew
@@ -125,6 +170,18 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right Side Controls */}
         <div className="flex items-center gap-2">
+          {/* BitChord-style TopBar Split-Flap Replay Pill (semester ending only) */}
+          {showReplayPill && (
+            <ReplayYearPill
+              year={replayYear}
+              onClick={() => {
+                hapticLight();
+                navigate("/wrap?story=1");
+              }}
+              className={isToday ? "inline-flex" : "hidden sm:inline-flex"}
+            />
+          )}
+
           {/* Attendance Percentage Badge */}
           {hasActiveSemester && (
             <div

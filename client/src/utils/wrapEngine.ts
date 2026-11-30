@@ -37,6 +37,7 @@ export interface WrapSnapshot {
     name: string;
     startDate: string;
     endDate: string;
+    commencementDate?: string;
     lastTeachingDate: string | null;
     cutoffIso: string;
     isPastTeachingDay: boolean;
@@ -137,7 +138,10 @@ function addDaysIso(iso: string, days: number): string {
   return new Date(t + days * ONE_DAY_MS).toISOString().slice(0, 10);
 }
 
-function computeStreakLocal(sortedDates: string[]): { length: number; startDate: string | null; endDate: string | null } {
+function computeStreakLocal(
+  sortedDates: string[],
+  breakerDates: string[] = [],
+): { length: number; startDate: string | null; endDate: string | null } {
   if (sortedDates.length === 0) return { length: 0, startDate: null, endDate: null };
   let bestLen = 1;
   let bestStart = sortedDates[0];
@@ -146,17 +150,22 @@ function computeStreakLocal(sortedDates: string[]): { length: number; startDate:
   let curStart = sortedDates[0];
 
   for (let i = 1; i < sortedDates.length; i++) {
-    const gap = daysBetweenIso(sortedDates[i - 1], sortedDates[i]);
-    if (gap >= 1 && gap <= 3) {
+    const prev = sortedDates[i - 1];
+    const curr = sortedDates[i];
+    const hasBreakerBetween =
+      breakerDates.length > 0
+        ? breakerDates.some((b) => b > prev && b < curr)
+        : daysBetweenIso(prev, curr) > 3;
+    if (!hasBreakerBetween) {
       curLen++;
       if (curLen > bestLen) {
         bestLen = curLen;
         bestStart = curStart;
-        bestEnd = sortedDates[i];
+        bestEnd = curr;
       }
     } else {
       curLen = 1;
-      curStart = sortedDates[i];
+      curStart = curr;
     }
   }
   return { length: bestLen, startDate: bestStart, endDate: bestEnd };
@@ -463,15 +472,91 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
     else phase = "stretch";
   }
 
+  // Reconcile dayBucket with cache.subject_logs, cache.today, and cache.calendar
+  // so stale/paginated cache.all_logs never misses an absent/mixed day shown on the heatmap.
+  const ensureBucket = (iso: string) => {
+    let b = dayBucket.get(iso);
+    if (!b) {
+      b = { present: 0, absent: 0, off: 0, cancelled: 0 };
+      dayBucket.set(iso, b);
+    }
+    return b;
+  };
+  const tallyStatusMap = new Map<string, { present: number; absent: number; off: number }>();
+  const recordFallbackLog = (entry: any) => {
+    const rawDate = entry?.date || entry?.logDate;
+    if (!rawDate) return;
+    const iso = formatLocalDate(parseLocalDate(rawDate));
+    if (!iso || iso < semStartIso || iso > semEndIso || iso > todayIso) return;
+    const st = String(entry?.status || "").toLowerCase();
+    const t = tallyStatusMap.get(iso) || { present: 0, absent: 0, off: 0 };
+    if (st === "present" || st === "medical" || st === "od") t.present += 1;
+    else if (st === "absent" || st === "missed") t.absent += 1;
+    else if (st === "off" || st === "cancelled" || st === "holiday") t.off += 1;
+    tallyStatusMap.set(iso, t);
+  };
+  if (cache.subject_logs && typeof cache.subject_logs === "object") {
+    for (const payload of Object.values(cache.subject_logs)) {
+      const list = Array.isArray(payload) ? payload : Array.isArray((payload as any)?.logs) ? (payload as any).logs : [];
+      for (const entry of list) recordFallbackLog(entry);
+    }
+  }
+  if (cache.today && typeof cache.today === "object") {
+    for (const payload of Object.values(cache.today)) {
+      const list = Array.isArray((payload as any)?.logs) ? (payload as any).logs : [];
+      for (const entry of list) recordFallbackLog(entry);
+    }
+  }
+  for (const [iso, t] of tallyStatusMap.entries()) {
+    const b = ensureBucket(iso);
+    if (t.present > b.present) b.present = t.present;
+    if (t.absent > b.absent) b.absent = t.absent;
+    if (t.off > b.off) b.off = t.off;
+  }
+  if (cache.calendar && typeof cache.calendar === "object") {
+    for (const monthPayload of Object.values(cache.calendar)) {
+      const days = Array.isArray(monthPayload)
+        ? monthPayload
+        : Array.isArray((monthPayload as any)?.days)
+          ? (monthPayload as any).days
+          : [];
+      for (const d of days) {
+        const rawDate = d?.date || d?.iso;
+        if (!rawDate) continue;
+        const iso = formatLocalDate(parseLocalDate(rawDate));
+        if (!iso || iso < semStartIso || iso > semEndIso || iso > todayIso) continue;
+        const st = String(d?.status || "").toLowerCase();
+        if (st === "mixed" || st === "partial") {
+          const b = ensureBucket(iso);
+          if (b.absent === 0) b.absent = 1;
+          if (b.present === 0) b.present = 1;
+        } else if (st === "absent" || st === "missed") {
+          const b = ensureBucket(iso);
+          if (b.absent === 0) b.absent = 1;
+        } else if (st === "off" || st === "holiday" || st === "cancelled") {
+          if (!dayBucket.has(iso)) {
+            dayBucket.set(iso, { present: 0, absent: 0, off: 1, cancelled: 1 });
+          }
+        } else if (st === "present" || st === "attended" || st === "green") {
+          if (!dayBucket.has(iso)) {
+            dayBucket.set(iso, { present: 1, absent: 0, off: 0, cancelled: 0 });
+          }
+        }
+      }
+    }
+  }
+
   const greenDates: string[] = [];
   const mixedPurpleDates: string[] = [];
   const fullCancelledDates: string[] = [];
+  const greenBreakerDates: string[] = [];
   for (const iso of [...dayBucket.keys()].sort()) {
     const b = dayBucket.get(iso)!;
     const c = b.present + b.absent;
     if (c > 0 && b.absent === 0) greenDates.push(iso);
     else if (b.present > 0 && b.absent > 0) mixedPurpleDates.push(iso);
     else if (c === 0 && b.off > 0) fullCancelledDates.push(iso);
+    if (b.absent > 0) greenBreakerDates.push(iso);
   }
 
   const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -628,13 +713,32 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
       if (offDateSet.has(iso)) continue;
       const jsDay = new Date(t).getUTCDay();
       const dbDay = jsDay === 0 ? 6 : jsDay - 1;
-      const schedCount = allSlots.filter((s: any) => {
+      const hasArchivedOnIso = allSlots.some((s: any) => {
+        if (!s.validUntil) return false;
+        const vf = s.validFrom ? String(s.validFrom).slice(0, 10) : semStartIso;
+        const vu = String(s.validUntil).slice(0, 10);
+        return vf <= iso && vu >= iso;
+      });
+      const rawOnDate = allSlots.filter((s: any) => {
         if (s.dayOfWeek !== dbDay) return false;
-        const vf = s.validFrom ? formatLocalDate(parseLocalDate(s.validFrom)) : semStartIso;
+        const vf = s.validFrom ? String(s.validFrom).slice(0, 10) : semStartIso;
         if (vf > iso) return false;
-        if (s.validUntil && formatLocalDate(parseLocalDate(s.validUntil)) < iso) return false;
+        if (s.validUntil) {
+          if (String(s.validUntil).slice(0, 10) < iso) return false;
+        } else if (hasArchivedOnIso) {
+          return false;
+        }
         return true;
-      }).length;
+      });
+      const seenWindows = new Set<string>();
+      let schedCount = 0;
+      for (const s of rawOnDate) {
+        const win = `${s.subjectId || s.subject?.id}_${String(s.startTime || "").trim()}_${String(s.endTime || "").trim()}`;
+        if (!seenWindows.has(win)) {
+          seenWindows.add(win);
+          schedCount++;
+        }
+      }
       if (schedCount > 0) {
         const markedCount = regularLogsByIso.get(iso) || 0;
         if (markedCount < schedCount) {
@@ -664,6 +768,7 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
       name: semName,
       startDate: semStartIso,
       endDate: semEndIso,
+      commencementDate: scanStart,
       lastTeachingDate: ltdIso,
       cutoffIso,
       isPastTeachingDay,
@@ -697,7 +802,7 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
     },
     calendarPatterns: {
       perfectDaysCount: greenDates.length,
-      bestGreenStreak: computeStreakLocal(greenDates),
+      bestGreenStreak: computeStreakLocal(greenDates, greenBreakerDates),
       perfectMonths: months.filter((m) => m.isPerfectMonth).map((m) => m.key),
       mixedPurpleDaysCount: mixedPurpleDates.length,
       bestMixedPurpleStreak: computeStreakLocal(mixedPurpleDates),
@@ -740,13 +845,13 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
       missedSamples: extraMissedSamples,
     },
     remarksTape: [...remarkCounts.values()].sort((a, b) => b.count - a.count),
-    signature: `${semId}:${conducted}:${attendedTotal}:${remainingClasses}:${unmarkedSlotsCount}:${extraMissed}:v3`,
+    signature: `${semId}:${conducted}:${attendedTotal}:${remainingClasses}:${unmarkedSlotsCount}:${extraMissed}:v4`,
   };
 }
 
 export function getCachedWrapBundle(userId: string, semId: string): { snapshot?: WrapSnapshot; copy?: WrapCopyPayload } | null {
   try {
-    const raw = localStorage.getItem(`attendx_wrap_cache_${userId}_${semId}`);
+    const raw = localStorage.getItem(`attendx_wrap_cache_v4_${userId}_${semId}`);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -755,6 +860,6 @@ export function getCachedWrapBundle(userId: string, semId: string): { snapshot?:
 
 export function saveCachedWrapBundle(userId: string, semId: string, bundle: { snapshot: WrapSnapshot; copy: WrapCopyPayload }) {
   try {
-    localStorage.setItem(`attendx_wrap_cache_${userId}_${semId}`, JSON.stringify(bundle));
+    localStorage.setItem(`attendx_wrap_cache_v4_${userId}_${semId}`, JSON.stringify(bundle));
   } catch {}
 }

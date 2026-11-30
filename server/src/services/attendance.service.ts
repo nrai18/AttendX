@@ -72,9 +72,12 @@ export class AttendanceService {
     const subjectSlots = allSlots.filter((s: any) => !subjectId || s.subjectId === subjectId);
     if (subjectSlots.length === 0) return undefined;
 
+    const toUtcKey = (dt: Date | string) =>
+      (dt instanceof Date ? dt : new Date(dt)).toISOString().slice(0, 10);
+
     const sortedSubjectSlots = [...subjectSlots].sort((a, b) => {
-      const aUntil = a.validUntil ? AttendanceService.toDbLocalIso(a.validUntil) : null;
-      const bUntil = b.validUntil ? AttendanceService.toDbLocalIso(b.validUntil) : null;
+      const aUntil = a.validUntil ? toUtcKey(a.validUntil) : null;
+      const bUntil = b.validUntil ? toUtcKey(b.validUntil) : null;
       const aValidOnDate = !aUntil || aUntil >= dateKey;
       const bValidOnDate = !bUntil || bUntil >= dateKey;
       if (aValidOnDate !== bValidOnDate) return aValidOnDate ? -1 : 1;
@@ -82,8 +85,8 @@ export class AttendanceService {
       if (aUntil && bUntil && aUntil !== bUntil) return aUntil.localeCompare(bUntil);
       if (aUntil && !bUntil) return -1;
       if (!aUntil && bUntil) return 1;
-      const aFrom = a.validFrom ? AttendanceService.toDbLocalIso(a.validFrom) : "0000-00-00";
-      const bFrom = b.validFrom ? AttendanceService.toDbLocalIso(b.validFrom) : "0000-00-00";
+      const aFrom = a.validFrom ? toUtcKey(a.validFrom) : "0000-00-00";
+      const bFrom = b.validFrom ? toUtcKey(b.validFrom) : "0000-00-00";
       return aFrom.localeCompare(bFrom);
     });
 
@@ -91,19 +94,19 @@ export class AttendanceService {
       sortedSubjectSlots.find(
         (s: any) =>
           s.dayOfWeek === dayOfWeek &&
-          AttendanceService.toDbLocalIso(s.validFrom) <= dateKey &&
-          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
+          (s.validFrom ? toUtcKey(s.validFrom) : "0000-00-00") <= dateKey &&
+          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots.find(
         (s: any) =>
           s.dayOfWeek === dayOfWeek &&
-          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
+          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots.find((s: any) => s.dayOfWeek === dayOfWeek) ||
       sortedSubjectSlots.find(
         (s: any) =>
-          AttendanceService.toDbLocalIso(s.validFrom) <= dateKey &&
-          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
+          (s.validFrom ? toUtcKey(s.validFrom) : "0000-00-00") <= dateKey &&
+          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots[0]
     );
@@ -866,15 +869,17 @@ export class AttendanceService {
       const off = allRecords.filter(a => a.status === "off" || a.status === "cancelled").length;
       const total = countable.length;
       const percentage = total > 0 ? (attended / total) * 100 : 0;
-      const target = globalTarget;
-      const canMiss = total > 0 ? Math.floor((attended - (target / 100) * total) / (target / 100)) : 0;
-      const needAttend = percentage < target && target < 100
-        ? Math.ceil(((target / 100) * total - attended) / (1 - target / 100))
+      const target = sub.targetAttendance ?? globalTarget;
+      const canMiss = total > 0 && target > 0 && 100 * attended >= target * total
+        ? Math.floor((100 * attended - target * total) / target)
+        : 0;
+      const needAttend = total > 0 && target < 100 && 100 * attended < target * total
+        ? Math.ceil((target * total - 100 * attended) / (100 - target))
         : 0;
 
       let statusText = "";
       if (total === 0) statusText = "No classes recorded yet";
-      else if (percentage >= target) {
+      else if (100 * attended >= target * total) {
         statusText = canMiss > 0 ? `can miss ${canMiss} lecture${canMiss > 1 ? "s" : ""}` : "can't miss the next lecture";
       } else {
         statusText = `need to attend ${needAttend} lecture${needAttend > 1 ? "s" : ""}`;
@@ -944,8 +949,10 @@ export class AttendanceService {
 
       // 2. Check if an archived timetable version was active on this specific date
       const archivedSlotsOnDate = archivedSlots.filter((s: any) => {
-        const fromKey = AttendanceService.toDbLocalIso(s.validFrom);
-        const untilKey = AttendanceService.toDbLocalIso(s.validUntil);
+        const fromKey = s.validFrom
+          ? (s.validFrom instanceof Date ? s.validFrom : new Date(s.validFrom)).toISOString().slice(0, 10)
+          : "0000-00-00";
+        const untilKey = (s.validUntil instanceof Date ? s.validUntil : new Date(s.validUntil)).toISOString().slice(0, 10);
         return fromKey <= dateKey && untilKey >= dateKey;
       });
       const hasArchivedVersionOnDate = archivedSlotsOnDate.length > 0;
@@ -1146,12 +1153,12 @@ export class AttendanceService {
 
     const startProjection = today > actualStartDate ? today : actualStartDate;
     const tomorrow = new Date(startProjection);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
     // Instant short-circuit: If this subject has NO active timetable slots, NO future overrides,
     // and NO future attendance records, remainingClasses is strictly 0!
     const activeSlots = (subject.timetableSlots || []).filter((s: any) => s.validUntil === null);
-    const tomorrowUTC = Date.UTC(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate());
+    const tomorrowUTC = Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate());
     
     // Fast O(1) single-pass maps:
     const overridesByDate = new Map<number, any[]>();
@@ -1348,13 +1355,17 @@ export class AttendanceService {
       const remainingClasses = remainingData.remainingClasses || 0;
       const expectedTotal = total + remainingClasses;
       
+      const effTarget = sub.targetAttendance ?? globalTarget;
       let canMiss = 0;
       let needAttend = 0;
 
       if (expectedTotal > 0) {
-        canMiss = Math.floor((attended - (globalTarget / 100) * total) / (globalTarget / 100));
+        canMiss = effTarget > 0 ? Math.floor((attended - (effTarget / 100) * total) / (effTarget / 100)) : 0;
         if (canMiss < 0) {
-          needAttend = Math.ceil(((globalTarget / 100) * total - attended) / (1 - (globalTarget / 100)));
+          canMiss = 0;
+          needAttend = effTarget < 100
+            ? Math.ceil(((effTarget / 100) * total - attended) / (1 - (effTarget / 100)))
+            : Math.max(0, total - attended);
         }
       }
 
@@ -1621,10 +1632,13 @@ export class AttendanceService {
       const isBeforeSemester = dStart < semStartDate;
       const isPastTeachingDay = (lastTeachingDateEnd && dEnd > lastTeachingDateEnd) || dEnd > semEndDate;
 
+      const toUtcDateKey = (dt: Date | string) =>
+        (dt instanceof Date ? dt : new Date(dt)).toISOString().slice(0, 10);
+
       const hasArchivedSlotsOnDate = regularSlots.some((s) => {
         if (!s.validUntil) return false;
-        const fromKey = AttendanceService.toDbLocalIso(s.validFrom);
-        const untilKey = AttendanceService.toDbLocalIso(s.validUntil);
+        const fromKey = s.validFrom ? toUtcDateKey(s.validFrom) : "0000-00-00";
+        const untilKey = toUtcDateKey(s.validUntil);
         return fromKey <= dateKey && untilKey >= dateKey;
       });
 
@@ -1633,10 +1647,10 @@ export class AttendanceService {
           ? []
           : regularSlots.filter((s) => {
               if (s.dayOfWeek !== dbDayOfWeek) return false;
-              const fromDateKey = AttendanceService.toDbLocalIso(s.validFrom);
+              const fromDateKey = s.validFrom ? toUtcDateKey(s.validFrom) : "0000-00-00";
               if (fromDateKey > dateKey) return false; // Not active yet on this calendar date
               if (s.validUntil) {
-                const untilDateKey = AttendanceService.toDbLocalIso(s.validUntil);
+                const untilDateKey = toUtcDateKey(s.validUntil);
                 if (untilDateKey < dateKey) return false; // Already archived before this calendar date began
               } else if (hasArchivedSlotsOnDate) {
                 return false; // Block newer active timetable slots from leaking into archived timetable dates

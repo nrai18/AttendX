@@ -391,14 +391,14 @@ export class UserService {
   static async revokeSession(userId: string, sessionId: string) {
     const deleted = await prisma.refreshToken.deleteMany({ where: { userId, id: sessionId } });
     if (deleted.count > 0) {
-      CacheService.del(userId, "user:sessions").catch(() => {});
+      await CacheService.del(userId, "user:sessions").catch(() => {});
     }
     return { success: deleted.count > 0, count: deleted.count };
   }
 
   static async revokeAllOtherSessions(userId: string, currentSessionId: string) {
     const deleted = await prisma.refreshToken.deleteMany({ where: { userId, id: { not: currentSessionId } } });
-    CacheService.del(userId, "user:sessions").catch(() => {});
+    await CacheService.del(userId, "user:sessions").catch(() => {});
     return { success: true, count: deleted.count };
   }
 

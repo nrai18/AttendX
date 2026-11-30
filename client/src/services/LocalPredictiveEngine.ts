@@ -110,7 +110,8 @@ export class LocalPredictiveEngine {
       for (const log of absentLogs) {
         let dayName = "Monday";
         if (log.date) {
-          const d = new Date(log.date);
+          const [y, m, day] = String(log.date || '').split('T')[0].split('-').map(Number);
+    const d = (y && m && day) ? new Date(y, m - 1, day) : new Date(log.date);
           dayName = dayNames[d.getDay()] || "Monday";
         } else if (log.dayOfWeek !== undefined) {
           const idx = (log.dayOfWeek + 1) % 7;
@@ -184,8 +185,10 @@ export class LocalPredictiveEngine {
         return hour >= 12;
       });
       const afternoonAttended = afternoonLogs.filter(
-        (l: any) =>
-          l.status === "present" || l.status === "medical" || l.status === "od"
+        (l: any) => {
+          const s = String(l.status || '').toLowerCase();
+          return s === "present" || s === "medical" || s === "od";
+        }
       ).length;
       const afternoonStabilityPct =
         afternoonLogs.length > 0

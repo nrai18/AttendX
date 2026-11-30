@@ -338,12 +338,20 @@ export const ClassroomFeedPage = () => {
       if (showLoading && !feed) setIsLoading(true);
       // Always silent + skipToast so background polling never surfaces transient error toasts
       const res = await api.get(`/classrooms/${id}/feed`, {
-        params: { t: Date.now() },
         silent: true,
         skipToast: true,
       });
       const data = typeof res.data === "string" ? { role: "member", announcements: [], polls: [] } : res.data;
       if (data.isDeleted) {
+        if (id) {
+          const curFeeds = { ...(useCacheStore.getState().classroom_feeds || {}) };
+          delete curFeeds[id];
+          useCacheStore.setState({ classroom_feeds: curFeeds });
+          const curHubs = useCacheStore.getState().classrooms;
+          if (Array.isArray(curHubs)) {
+            useCacheStore.getState().cacheClassrooms(curHubs.filter((c: any) => c.id !== id));
+          }
+        }
         triggerDynamicHUD({
           type: "trash",
           label: "Section Hub Disbanded",
@@ -402,12 +410,17 @@ export const ClassroomFeedPage = () => {
     [feed?.polls]
   );
 
+  const feedPollsRef = useRef<ClassroomPoll[]>([]);
   useEffect(() => {
-    if (!hasActiveDeadlines) return;
+    feedPollsRef.current = Array.isArray(feed?.polls) ? feed.polls : [];
+  }, [feed?.polls]);
+
+  useEffect(() => {
+    const intervalMs = hasActiveDeadlines ? 1000 : 30000;
     const ticker = setInterval(() => {
       const tickNow = Date.now();
       setNowMs(tickNow);
-      const currentPolls = feed?.polls || [];
+      const currentPolls = feedPollsRef.current;
       let shouldSyncExpired = false;
       for (const p of currentPolls) {
         if (
@@ -424,12 +437,19 @@ export const ClassroomFeedPage = () => {
       if (shouldSyncExpired) {
         fetchFeed(false);
       }
-    }, 1000);
+    }, intervalMs);
     return () => clearInterval(ticker);
-  }, [hasActiveDeadlines, feed?.polls]);
+  }, [hasActiveDeadlines, id]);
 
   useEffect(() => {
     if (!id) return;
+    const nextCached = useCacheStore.getState().classroom_feeds?.[id] || null;
+    setFeed(nextCached);
+    setIsLoading(!nextCached);
+    setStreamFilter("all");
+    setInspectingPollId(null);
+    inFlightPollIdsRef.current.clear();
+    triggeredExpiryIdsRef.current.clear();
     fetchFeed(true);
 
     const unsubCache = useCacheStore.subscribe((state) => {
@@ -466,6 +486,15 @@ export const ClassroomFeedPage = () => {
       const detail = e.detail;
       const evtClassroomId = String(detail?.classroomId || detail?.classroom_id || detail?.id || "");
       if (!evtClassroomId || evtClassroomId === String(id)) {
+        if (id) {
+          const curFeeds = { ...(useCacheStore.getState().classroom_feeds || {}) };
+          delete curFeeds[id];
+          useCacheStore.setState({ classroom_feeds: curFeeds });
+          const curHubs = useCacheStore.getState().classrooms;
+          if (Array.isArray(curHubs)) {
+            useCacheStore.getState().cacheClassrooms(curHubs.filter((c: any) => c.id !== id));
+          }
+        }
         triggerDynamicHUD({
           type: "trash",
           label: "Section Hub Disbanded",

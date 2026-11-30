@@ -1135,7 +1135,7 @@ export const CalendarPage = () => {
         if (!d.details) d.details = {};
         const todayStr = format(new Date(), "yyyy-MM-dd");
 
-        // Self-heal any server response that leaked active-timetable `unmarked-` slots onto archived-timetable dates
+        // Self-heal any server response that leaked expired archived slots OR newer active slots onto mismatched dates
         const ttCache = useCacheStore.getState().timetable;
         const activeTtSlots: any[] = Array.isArray(ttCache) ? ttCache : ttCache?.slots || [];
         const archivedTtVersions: any[] =
@@ -1145,12 +1145,14 @@ export const CalendarPage = () => {
         const archivedTtSlots: any[] = archivedTtVersions.flatMap((v: any) =>
           v?.isCurrent ? [] : v?.slots || [],
         );
-        const activeSlotIds = new Set(
-          activeTtSlots
-            .filter((s: any) => !s.validUntil)
-            .map((s: any) => String(s.id)),
-        );
-        if (archivedTtSlots.length > 0 && activeSlotIds.size > 0) {
+        const slotById = new Map<string, any>();
+        for (const s of archivedTtSlots) {
+          if (s?.id) slotById.set(String(s.id), s);
+        }
+        for (const s of activeTtSlots) {
+          if (s?.id) slotById.set(String(s.id), s);
+        }
+        if (slotById.size > 0) {
           Object.keys(d.details).forEach((dateStr) => {
             if (!dateStr.startsWith(monthStr)) return;
             const hasArchivedOnDate = archivedTtSlots.some((s: any) => {
@@ -1159,7 +1161,6 @@ export const CalendarPage = () => {
               const untilKey = String(s.validUntil).slice(0, 10);
               return fromKey <= dateStr && untilKey >= dateStr;
             });
-            if (!hasArchivedOnDate) return;
             const origList: any[] = d.details[dateStr] || [];
             const filtered = origList.filter((item: any) => {
               const itemId = String(item?.id || "");
@@ -1172,8 +1173,16 @@ export const CalendarPage = () => {
                 const slotId = itemId.endsWith(suffix)
                   ? itemId.slice("unmarked-".length, itemId.length - suffix.length)
                   : "";
-                if (slotId && activeSlotIds.has(slotId)) {
-                  return false;
+                const matchedSlot = slotId ? slotById.get(slotId) : null;
+                if (matchedSlot) {
+                  const fromKey = matchedSlot.validFrom ? String(matchedSlot.validFrom).slice(0, 10) : "0000-00-00";
+                  if (fromKey > dateStr) return false;
+                  if (matchedSlot.validUntil) {
+                    const untilKey = String(matchedSlot.validUntil).slice(0, 10);
+                    if (untilKey < dateStr) return false;
+                  } else if (hasArchivedOnDate) {
+                    return false;
+                  }
                 }
               }
               return true;

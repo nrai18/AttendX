@@ -738,8 +738,17 @@ export class NativeVoiceService {
         // JSON-base64 responses and legacy raw audio/mpeg responses decode losslessly.
         let token = useAuthStore.getState().accessToken;
         if (isJwtExpiringSoon(token)) {
-          await api.get("/auth/me", { silent: true }).catch(() => {});
-          token = useAuthStore.getState().accessToken;
+          const rt = useAuthStore.getState().refreshToken;
+          if (rt) {
+            await api
+              .post("/auth/refresh", { refreshToken: rt }, { silent: true })
+              .then((r) => {
+                if (r.data?.accessToken) useAuthStore.getState().setAccessToken(r.data.accessToken);
+                if (r.data?.refreshToken) useAuthStore.getState().setRefreshToken(r.data.refreshToken);
+              })
+              .catch(() => {});
+            token = useAuthStore.getState().accessToken;
+          }
         }
 
         const ttsUrl = `${api.defaults.baseURL}/ai/tts`;
@@ -758,10 +767,19 @@ export class NativeVoiceService {
 
         let nativeRes = await executeNativeTts(token);
         if (nativeRes.status === 401) {
-          await api.get("/auth/me", { silent: true }).catch(() => {});
-          token = useAuthStore.getState().accessToken;
-          if (token) {
-            nativeRes = await executeNativeTts(token);
+          const rt = useAuthStore.getState().refreshToken;
+          if (rt) {
+            await api
+              .post("/auth/refresh", { refreshToken: rt }, { silent: true })
+              .then((r) => {
+                if (r.data?.accessToken) useAuthStore.getState().setAccessToken(r.data.accessToken);
+                if (r.data?.refreshToken) useAuthStore.getState().setRefreshToken(r.data.refreshToken);
+              })
+              .catch(() => {});
+            token = useAuthStore.getState().accessToken;
+            if (token) {
+              nativeRes = await executeNativeTts(token);
+            }
           }
         }
 

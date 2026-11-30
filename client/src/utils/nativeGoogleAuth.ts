@@ -32,16 +32,21 @@ export function warmUpAuthServer(force = false): void {
  * Ensures Capawesome's native GoogleSignIn plugin is initialized before signIn() is called.
  * Deduplicates concurrent calls and resets cleanly if initialization fails.
  */
+let initializedClientId: string | null = null;
+
 export function ensureGoogleSignInInitialized(forceReinit = false): Promise<void> {
   if (!Capacitor.isNativePlatform()) return Promise.resolve();
-  if (forceReinit) {
+  const desiredClientId = getGoogleClientId();
+  if (forceReinit || (initializedClientId && initializedClientId !== desiredClientId)) {
     initPromise = null;
   }
   if (!initPromise) {
+    initializedClientId = desiredClientId;
     initPromise = GoogleSignIn.initialize({
-      clientId: getGoogleClientId(),
+      clientId: desiredClientId,
     }).catch((err) => {
       initPromise = null;
+      initializedClientId = null;
       throw err;
     });
   }

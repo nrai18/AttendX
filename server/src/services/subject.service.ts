@@ -72,10 +72,10 @@ export class SubjectService {
         semesterId,
         name: data.name,
         code: data.code,
-        credits: data.credits ? Number(data.credits) : undefined,
+        credits: data.credits !== undefined && data.credits !== null && data.credits !== "" ? Number(data.credits) : undefined,
         faculty: data.faculty,
         colorHex: data.colorHex || "#8b5cf6",
-        targetAttendance: data.targetAttendance ? Number(data.targetAttendance) : undefined,
+        targetAttendance: data.targetAttendance !== undefined && data.targetAttendance !== null && data.targetAttendance !== "" ? Number(data.targetAttendance) : undefined,
       },
     });
     CacheService.del(userId, "onboarding:status").catch(() => {});
@@ -96,8 +96,8 @@ export class SubjectService {
     if (data.code !== undefined) updateData.code = data.code;
     if (data.faculty !== undefined) updateData.faculty = data.faculty;
     if (data.colorHex !== undefined) updateData.colorHex = data.colorHex;
-    if (data.credits !== undefined) updateData.credits = data.credits ? Number(data.credits) : null;
-    if (data.targetAttendance !== undefined) updateData.targetAttendance = data.targetAttendance !== null ? Number(data.targetAttendance) : null;
+    if (data.credits !== undefined) updateData.credits = data.credits !== null && data.credits !== "" ? Number(data.credits) : null;
+    if (data.targetAttendance !== undefined) updateData.targetAttendance = data.targetAttendance !== null && data.targetAttendance !== "" ? Number(data.targetAttendance) : null;
 
     return prisma.subject.update({
       where: { id: subject.id },
@@ -118,14 +118,14 @@ export class SubjectService {
       return { success: true, message: "Ghost subject cleaned up successfully", ghost: true };
     }
 
-    // Clean up non-cascading references (Attendance cascades on subject deletion via schema FK)
-    try {
+    // Clean up non-cascading references atomically before deleting subject
+    const deleted = await prisma.$transaction(async (tx) => {
       const [subjectSlots, subjectOverrides] = await Promise.all([
-        prisma.timetableSlot.findMany({
+        tx.timetableSlot.findMany({
           where: { subjectId: subject.id },
           select: { id: true },
         }),
-        prisma.timetableOverride.findMany({
+        tx.timetableOverride.findMany({
           where: { subjectId: subject.id },
           select: { id: true },
         }),
@@ -133,35 +133,25 @@ export class SubjectService {
       const slotIds = subjectSlots.map((s) => s.id);
       const overrideIds = subjectOverrides.map((o) => o.id);
 
-      const cleanupOps: Promise<any>[] = [
-        prisma.attendance.deleteMany({ where: { subjectId: subject.id, userId } }),
-        prisma.assignment.updateMany({ where: { subjectId: subject.id }, data: { subjectId: null } }),
-        prisma.note.updateMany({ where: { subjectId: subject.id }, data: { subjectId: null } }),
-        prisma.export.deleteMany({ where: { subjectId: subject.id } }),
-      ];
+      await tx.attendance.deleteMany({ where: { subjectId: subject.id, userId } });
+      await tx.assignment.updateMany({ where: { subjectId: subject.id }, data: { subjectId: null } });
+      await tx.note.updateMany({ where: { subjectId: subject.id }, data: { subjectId: null } });
+      await tx.export.deleteMany({ where: { subjectId: subject.id } });
 
       if (slotIds.length > 0) {
-        cleanupOps.push(
-          prisma.attendance.deleteMany({ where: { timetableSlotId: { in: slotIds }, userId } }),
-          prisma.timetableOverride.deleteMany({ where: { originalSlotId: { in: slotIds } } }),
-          prisma.timetableSlot.deleteMany({ where: { id: { in: slotIds } } })
-        );
+        await tx.attendance.deleteMany({ where: { timetableSlotId: { in: slotIds }, userId } });
+        await tx.timetableOverride.deleteMany({ where: { originalSlotId: { in: slotIds } } });
+        await tx.timetableSlot.deleteMany({ where: { id: { in: slotIds } } });
       }
 
       if (overrideIds.length > 0) {
-        cleanupOps.push(
-          prisma.attendance.deleteMany({ where: { overrideId: { in: overrideIds }, userId } }),
-          prisma.timetableOverride.deleteMany({ where: { id: { in: overrideIds } } })
-        );
+        await tx.attendance.deleteMany({ where: { overrideId: { in: overrideIds }, userId } });
+        await tx.timetableOverride.deleteMany({ where: { id: { in: overrideIds } } });
       }
 
-      await Promise.all(cleanupOps);
-    } catch (e) {
-      console.warn("[SubjectService.deleteSubject] Partial cleanup warning:", e);
-    }
-
-    const deleted = await prisma.subject.delete({
-      where: { id: subject.id },
+      return tx.subject.delete({
+        where: { id: subject.id },
+      });
     });
     CacheService.del(userId, "onboarding:status").catch(() => {});
     return deleted;
@@ -184,6 +174,9 @@ export class SubjectService {
           
           if (!sourceSub || !targetSub) {
             throw new Error(`Subject not found for merge: ${sourceId} -> ${targetId}`);
+          }
+          if (sourceSub.semesterId && targetSub.semesterId && sourceSub.semesterId !== targetSub.semesterId) {
+            throw new Error(`Cannot merge subjects across different semesters: ${sourceId} -> ${targetId}`);
           }
           
           // 1. Process Timetable Slots & Slot Deduplication

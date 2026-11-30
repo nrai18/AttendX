@@ -26,7 +26,10 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
   const [selectedLabGroup, setSelectedLabGroup] = useState<string>("G1");
   const [selectedElectives, setSelectedElectives] = useState<string[]>([]);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  });
 
   // Term mode (Jul-Dec => odd semesters 1,3,5,7; Jan-Jun => even semesters 2,4,6,8)
   const isJulToDec = new Date().getMonth() >= 6;

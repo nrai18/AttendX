@@ -1065,15 +1065,15 @@ const sanitizeSubjectStat = (s: any): SubjectStat => {
   const rawOff = typeof s?.off === "number" && !isNaN(s.off) ? s.off : 0;
   const off = isNaN(rawOff) ? 0 : Math.max(0, rawOff);
   const pct = tot > 0 ? (att / tot) * 100 : Number(s?.percentage) || 0;
-  const target = Number(s?.target) || useAuthStore.getState().user?.targetAttendance || 75;
+  const target = Number(s?.target ?? useAuthStore.getState().user?.targetAttendance ?? 75);
 
   const canMiss =
-    pct >= target && target > 0
-      ? Math.floor((att - (target / 100) * tot) / (target / 100))
+    tot > 0 && target > 0 && 100 * att >= target * tot
+      ? Math.floor((100 * att - target * tot) / target)
       : 0;
   const needAttend =
-    pct < target && target < 100
-      ? Math.ceil(((target / 100) * tot - att) / (1 - target / 100))
+    tot > 0 && target < 100 && 100 * att < target * tot
+      ? Math.ceil((target * tot - 100 * att) / (100 - target))
       : 0;
 
   return {
@@ -1684,17 +1684,17 @@ export const SubjectsPage = () => {
     total: overallTotal,
     percentage: isNaN(overallPct) ? 0 : Number(overallPct.toFixed(1)),
     canMiss:
-      overallPct >= overallTarget
+      overallTotal > 0 && overallTarget > 0 && 100 * overallAttended >= overallTarget * overallTotal
         ? Math.floor(
-            (overallAttended - (overallTarget / 100) * overallTotal) /
-              (overallTarget / 100),
+            (100 * overallAttended - overallTarget * overallTotal) /
+              overallTarget,
           )
         : 0,
     needAttend:
-      overallPct < overallTarget && overallTarget < 100
+      overallTotal > 0 && overallTarget < 100 && 100 * overallAttended < overallTarget * overallTotal
         ? Math.ceil(
-            ((overallTarget / 100) * overallTotal - overallAttended) /
-              (1 - overallTarget / 100),
+            (overallTarget * overallTotal - 100 * overallAttended) /
+              (100 - overallTarget),
           )
         : 0,
   };
@@ -1734,12 +1734,12 @@ export const SubjectsPage = () => {
 
     const currentTarget = Number((sub as any).targetAttendance ?? stat?.target ?? user?.targetAttendance ?? 75);
     const canMiss =
-      pct >= currentTarget && currentTarget > 0
-        ? Math.floor((attended - (currentTarget / 100) * total) / (currentTarget / 100))
+      total > 0 && currentTarget > 0 && 100 * attended >= currentTarget * total
+        ? Math.floor((100 * attended - currentTarget * total) / currentTarget)
         : 0;
     const needAttend =
-      pct < currentTarget && currentTarget < 100
-        ? Math.ceil(((currentTarget / 100) * total - attended) / (1 - currentTarget / 100))
+      total > 0 && currentTarget < 100 && 100 * attended < currentTarget * total
+        ? Math.ceil((currentTarget * total - 100 * attended) / (100 - currentTarget))
         : 0;
 
     return {

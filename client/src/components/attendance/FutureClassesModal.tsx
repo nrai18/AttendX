@@ -35,8 +35,9 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
 
   safeBreakdown.forEach((b) => {
     if (b.type === "LOGGED") return;
+    const key = `${b.date}__${b.type}`;
     const status =
-      dateOverrides[b.date] || (b.type === "HELD" ? "PRESENT" : "OFF");
+      dateOverrides[key] || dateOverrides[b.date] || (b.type === "HELD" ? "PRESENT" : "OFF");
     if (status === "PRESENT") totalPresent += b.count;
     else if (status === "ABSENT") totalAbsent += b.count;
     else if (status === "OFF") totalOff += b.count;
@@ -129,7 +130,8 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
                     const dateStr = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
                     const isHoliday = item.type === 'OFF';
                     const isRestricted = item.reason?.toLowerCase().includes('restricted');
-                    const status = dateOverrides[item.date] || (item.type === 'HELD' ? 'PRESENT' : 'OFF');
+                    const overrideKey = `${item.date}__${item.type}`;
+                    const status = dateOverrides[overrideKey] || dateOverrides[item.date] || (item.type === 'HELD' ? 'PRESENT' : 'OFF');
 
                     return (
                       <div key={`sim-${idx}`} className={`flex flex-col p-3 rounded-xl border transition-colors bg-white/40 dark:bg-black/40 backdrop-blur-md ${
@@ -166,7 +168,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
                         {/* Interactive Toggles */}
                         <div className="flex gap-2 w-full">
                           <button
-                            onClick={() => onOverrideChange?.(item.date, 'PRESENT')}
+                            onClick={() => onOverrideChange?.(overrideKey, 'PRESENT')}
                             className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
                               status === 'PRESENT' 
                                 ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/25 scale-[1.02]' 
@@ -176,7 +178,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
                             Present
                           </button>
                           <button
-                            onClick={() => onOverrideChange?.(item.date, 'ABSENT')}
+                            onClick={() => onOverrideChange?.(overrideKey, 'ABSENT')}
                             className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
                               status === 'ABSENT' 
                                 ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/25 scale-[1.02]' 
@@ -186,7 +188,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
                             Absent
                           </button>
                           <button
-                            onClick={() => onOverrideChange?.(item.date, 'OFF')}
+                            onClick={() => onOverrideChange?.(overrideKey, 'OFF')}
                             className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
                               status === 'OFF' 
                                 ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/25 scale-[1.02]' 

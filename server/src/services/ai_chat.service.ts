@@ -31,7 +31,7 @@ export class AiChatService {
     const endDate = context.endDate || "Not specified";
     const commencementDate = context.commencementDate || startDate;
     const lastWorkingDay = context.lastWorkingDay || endDate;
-    const todayIso = (context.localTime ? new Date(context.localTime) : new Date()).toISOString().split("T")[0];
+    const todayIso = CustomMlCopilotService.toWallClock(context.localTime).toISOString().split("T")[0];
     const normalizedQuery = CustomMlCopilotService.normalizeVoiceQuery(text || "");
     const queryWords = (normalizedQuery.toLowerCase().match(/[a-z0-9]{4,}/g) || []);
     const scoreEventRelevance = (titleStr: string): number => {
@@ -400,8 +400,10 @@ ${formattedHistory}
         const semId = copilotContext.activeSemesterId || dbSem?.id;
         const dbEvents = await prisma.event.findMany({
           where: {
-            OR: [{ userId: copilotContext.userId }, { userId: null }],
-            ...(semId ? { OR: [{ semesterId: semId }, { semesterId: null }] } : {}),
+            AND: [
+              { OR: [{ userId: copilotContext.userId }, { userId: null }] },
+              ...(semId ? [{ OR: [{ semesterId: semId }, { semesterId: null }] }] : []),
+            ],
           },
           orderBy: { date: "asc" },
         });

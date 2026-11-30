@@ -10,7 +10,7 @@ import { useCacheStore } from "../../stores/cacheStore";
 import { startOfWeek, endOfWeek, subDays, startOfMonth, endOfMonth, format } from "date-fns";
 import { ScheduleDate } from "../ui/schedule-date";
 import { FeedbackAction } from "../ui/feedback-action";
-import { ChevronDown, ShieldCheck, DownloadCloud, Database, CheckCircle2, RefreshCw } from "lucide-react";
+import { ChevronDown, ShieldCheck, DownloadCloud, Database, CheckCircle2, RefreshCw, WifiOff } from "lucide-react";
 import { RunActionButton } from "../ui/run-action-button";
 import { triggerDynamicHUD } from "../ui/dynamic-island-hud";
 import { SoundFX } from "../../utils/soundEffects";
@@ -41,6 +41,49 @@ export const PeerSyncModal = () => {
   const isSemesterLoading = useAttendanceStore((state) => state.isLoading);
 
   const [remainingTime, setRemainingTime] = useState<number>(0);
+  const [serverReachable, setServerReachable] = useState<boolean>(
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [checkingServer, setCheckingServer] = useState<boolean>(false);
+
+  const checkServerConnectivity = async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setServerReachable(false);
+      return false;
+    }
+    setCheckingServer(true);
+    try {
+      const res = await api.get("/health", {
+        timeout: 3500,
+        silent: true,
+        skipToast: true,
+      } as any);
+      const ok = res?.status === 200;
+      setServerReachable(ok);
+      return ok;
+    } catch {
+      setServerReachable(false);
+      return false;
+    } finally {
+      setCheckingServer(false);
+    }
+  };
+
+  useEffect(() => {
+    checkServerConnectivity();
+    const onOnline = () => {
+      checkServerConnectivity();
+    };
+    const onOffline = () => {
+      setServerReachable(false);
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (localStorage.getItem("onboarding_peer_sync") !== "true") {
@@ -133,7 +176,17 @@ export const PeerSyncModal = () => {
         setActiveCode(recoveredCode, recoveredExp);
         // Recovered code displayed directly in modal UI
       } else {
-        toast.error(errRes?.data?.message || "Failed to generate code.");
+        const isConnErr =
+          !error?.response ||
+          error?.code === "ECONNABORTED" ||
+          error?.code === "ERR_NETWORK" ||
+          error?.response?.status >= 500;
+        if (isConnErr) setServerReachable(false);
+        toast.error(
+          isConnErr
+            ? "Cannot connect to server. Peer Sync is currently offline."
+            : errRes?.data?.message || "Failed to generate code."
+        );
       }
     } finally {
       setLoading(false);
@@ -161,7 +214,15 @@ export const PeerSyncModal = () => {
         subtitle: `Ready to mirror schedule (${res.data?.senderName || "Peer"})`,
       });
     } catch (error: any) {
-      const msg = error.response?.data?.error || error.response?.data?.message || "Failed to retrieve schedule.";
+      const isConnErr =
+        !error?.response ||
+        error?.code === "ECONNABORTED" ||
+        error?.code === "ERR_NETWORK" ||
+        error?.response?.status >= 500;
+      if (isConnErr) setServerReachable(false);
+      const msg = isConnErr
+        ? "Cannot connect to server. Peer Sync is currently offline."
+        : error.response?.data?.error || error.response?.data?.message || "Failed to retrieve schedule.";
       setSyncError(msg);
     } finally {
       setLoading(false);
@@ -226,6 +287,25 @@ export const PeerSyncModal = () => {
 
   return (
     <div className="bg-card dark:bg-[#0E0E12] text-foreground p-6 rounded-3xl w-full max-w-md mx-auto shadow-xl border border-border/70">
+      {!serverReachable && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-600 dark:text-amber-300">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <div className="min-w-0">
+              <p className="font-bold leading-tight">Peer Sync Offline</p>
+              <p className="text-[11px] opacity-85 leading-snug">Cannot connect to the AttendX server.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={checkServerConnectivity}
+            disabled={checkingServer}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-semibold shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {checkingServer ? "Checking..." : "Retry"}
+          </button>
+        </div>
+      )}
       <div className="flex bg-muted rounded-lg p-1 mb-6">
         <button
           className={`flex-1 py-2 text-sm font-medium rounded-md transition-all ${mode === "RECEIVE" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}

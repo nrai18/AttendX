@@ -222,7 +222,7 @@ export class UserController {
           });
         }
         if (sessionId) {
-          await prisma.refreshToken.update({
+          await prisma.refreshToken.updateMany({
             where: { id: sessionId },
             data: { fcmToken: normalizedToken }
           });

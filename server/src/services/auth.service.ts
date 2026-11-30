@@ -544,8 +544,13 @@ export class AuthService {
       data: { passwordHash },
     });
     
-    // Revoke all existing sessions to secure account
+    // Revoke all existing sessions to secure account & evict in-memory session cache immediately
     await prisma.refreshToken.deleteMany({ where: { userId: user.id } });
+    try {
+      const { invalidateSessionCache } = require("../middleware/authenticate");
+      invalidateSessionCache(undefined, user.id);
+    } catch {}
+    CacheService.del(user.id, "user:sessions").catch(() => {});
 
     if (hadExistingPassword) {
       EmailService.sendPasswordResetSuccessEmail(user.email, user.name);

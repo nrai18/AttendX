@@ -94,7 +94,10 @@ export const SubjectDetailPage = () => {
       });
       const pct = totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 0;
       const avgTarget = useAuthStore.getState().user?.targetAttendance ?? 75;
-      const totalCanMiss = Math.floor((totalAttended - (avgTarget / 100) * totalClasses) / (avgTarget / 100));
+      const totalCanMiss =
+        totalClasses > 0 && avgTarget > 0 && 100 * totalAttended >= avgTarget * totalClasses
+          ? Math.floor((100 * totalAttended - avgTarget * totalClasses) / avgTarget)
+          : 0;
       return {
         id: "overall",
         name: "Overall",
@@ -102,7 +105,7 @@ export const SubjectDetailPage = () => {
         attended: totalAttended,
         total: totalClasses,
         percentage: pct,
-        canMiss: totalCanMiss > 0 ? totalCanMiss : 0,
+        canMiss: totalCanMiss,
         needAttend: 0,
         statusText: totalClasses === 0 ? "No classes recorded yet" : `${totalAttended}/${totalClasses} classes`,
       };
@@ -112,18 +115,18 @@ export const SubjectDetailPage = () => {
     const sAtt = sub.attended || 0;
     const sTot = sub.total || 0;
     const sPct = sTot > 0 ? (sAtt / sTot) * 100 : sub.percentage || 0;
-    const sTarget = sub.target || (useAuthStore.getState().user?.targetAttendance ?? 75);
+    const sTarget = sub.target ?? (useAuthStore.getState().user?.targetAttendance ?? 75);
     const sCanMiss =
       sub.canMiss != null && sub.canMiss !== undefined && sub.canMiss > 0
         ? sub.canMiss
-        : sPct >= sTarget && sTarget > 0
-        ? Math.floor((sAtt - (sTarget / 100) * sTot) / (sTarget / 100))
+        : sTot > 0 && sTarget > 0 && 100 * sAtt >= sTarget * sTot
+        ? Math.floor((100 * sAtt - sTarget * sTot) / sTarget)
         : 0;
     const sNeedAttend =
       sub.needAttend != null && sub.needAttend !== undefined && sub.needAttend > 0
         ? sub.needAttend
-        : sPct < sTarget && sTarget < 100
-        ? Math.ceil(((sTarget / 100) * sTot - sAtt) / (1 - sTarget / 100))
+        : sTot > 0 && sTarget < 100 && 100 * sAtt < sTarget * sTot
+        ? Math.ceil((sTarget * sTot - 100 * sAtt) / (100 - sTarget))
         : 0;
 
     return {
@@ -793,7 +796,10 @@ export const SubjectDetailPage = () => {
       );
       if (subIndex !== -1) {
         const s = { ...updatedSubjects[subIndex] };
-        const oldSt = String(item.status || "").toLowerCase();
+        const baselineItem = initialLogsSnapshotRef.current?.find(
+          (l: any) => getLogItemKey(l) === itemKey,
+        );
+        const oldSt = String(baselineItem?.status ?? item.status ?? "").toLowerCase();
         const newSt = String(newStatus || "").toLowerCase();
 
         if (oldSt !== newSt) {
@@ -825,16 +831,12 @@ export const SubjectDetailPage = () => {
             s.target ?? s.targetAttendance ?? (useAuthStore.getState().user?.targetAttendance ?? 75),
           );
           const canMiss =
-            s.percentage >= target && target > 0
-              ? Math.floor(
-                  (s.attended - (target / 100) * s.total) / (target / 100),
-                )
+            s.total > 0 && target > 0 && 100 * s.attended >= target * s.total
+              ? Math.floor((100 * s.attended - target * s.total) / target)
               : 0;
           const needAttend =
-            s.percentage < target && target < 100
-              ? Math.ceil(
-                  ((target / 100) * s.total - s.attended) / (1 - target / 100),
-                )
+            s.total > 0 && target < 100 && 100 * s.attended < target * s.total
+              ? Math.ceil((target * s.total - 100 * s.attended) / (100 - target))
               : 0;
           s.canMiss = canMiss;
           s.needAttend = needAttend;

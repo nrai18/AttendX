@@ -144,7 +144,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
                   target = saved;
                 }
               } catch {}
-              navigate(target);
+              navigate(target, { replace: true });
             })
             .catch(e => {
               console.error(e);
@@ -196,7 +196,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
           target = saved;
         }
       } catch {}
-      navigate(target);
+      navigate(target, { replace: true });
     } catch (e: any) {
       hapticError();
       const isNetworkOrTimeout = !e?.response || e?.code === "ECONNABORTED" || e?.response?.status >= 500;
@@ -321,15 +321,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
             target = saved;
           }
         } catch {}
-        navigate(target);
+        navigate(target, { replace: true });
       } catch (err: any) {
         hapticError();
         console.error("Native Google Login failed:", err);
         if (!isGoogleSignInCanceledError(err)) {
-          const isNetworkOrTimeout = !err?.response || err?.code === "ECONNABORTED" || err?.response?.status >= 500;
+          const isTimeoutOrServer5xx =
+            err?.code === "ECONNABORTED" ||
+            err?.message === "Network Error" ||
+            err?.response?.status >= 500;
           setError(
             err?.response?.data?.message ||
-              (isNetworkOrTimeout
+              (isTimeoutOrServer5xx
                 ? "Server is taking longer than usual to wake up. Tap Try Again to retry."
                 : String(err?.message || "Google Sign-In failed. Please try again."))
           );

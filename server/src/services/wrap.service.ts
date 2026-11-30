@@ -54,7 +54,10 @@ function addDaysIso(iso: string, days: number): string {
   return new Date(t + days * ONE_DAY_MS).toISOString().slice(0, 10);
 }
 
-function computeStreak(sortedDates: string[]): { length: number; startDate: string | null; endDate: string | null } {
+function computeStreak(
+  sortedDates: string[],
+  breakerDates: string[] = []
+): { length: number; startDate: string | null; endDate: string | null } {
   if (sortedDates.length === 0) return { length: 0, startDate: null, endDate: null };
   let bestLen = 1;
   let bestStart = sortedDates[0];
@@ -63,18 +66,22 @@ function computeStreak(sortedDates: string[]): { length: number; startDate: stri
   let curStart = sortedDates[0];
 
   for (let i = 1; i < sortedDates.length; i++) {
-    const gap = daysBetweenIso(sortedDates[i - 1], sortedDates[i]);
-    // Allow 1-3 day weekend/holiday gap only if adjacent calendar dates? Wait: use consecutive study/marked day index OR <=3 days weekend bridge; keep exact <=3d for calendar continuity with distinct calendar dates
-    if (gap >= 1 && gap <= 3) {
+    const prev = sortedDates[i - 1];
+    const curr = sortedDates[i];
+    const hasBreakerBetween =
+      breakerDates.length > 0
+        ? breakerDates.some((b) => b > prev && b < curr)
+        : daysBetweenIso(prev, curr) > 3;
+    if (!hasBreakerBetween) {
       curLen++;
       if (curLen > bestLen) {
         bestLen = curLen;
         bestStart = curStart;
-        bestEnd = sortedDates[i];
+        bestEnd = curr;
       }
     } else {
       curLen = 1;
-      curStart = sortedDates[i];
+      curStart = curr;
     }
   }
   return { length: bestLen, startDate: bestStart, endDate: bestEnd };
@@ -243,7 +250,7 @@ export class WrapService {
   }
 
   static async getWrapSummary(userId: string, semesterId?: string) {
-    const cacheKey = `semester:wrap:v3:${semesterId || "active"}`;
+    const cacheKey = `semester:wrap:v4:${semesterId || "active"}`;
     return CacheService.getOrSet(userId, cacheKey, async () => {
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -551,6 +558,7 @@ export class WrapService {
       const greenDates: string[] = [];
       const mixedPurpleDates: string[] = [];
       const fullCancelledDates: string[] = [];
+      const greenBreakerDates: string[] = [];
 
       const sortedDates = [...dayBucket.keys()].sort();
       for (const iso of sortedDates) {
@@ -559,6 +567,7 @@ export class WrapService {
         if (c > 0 && b.absent === 0) greenDates.push(iso);
         else if (b.present > 0 && b.absent > 0) mixedPurpleDates.push(iso);
         else if (c === 0 && b.off > 0) fullCancelledDates.push(iso);
+        if (b.absent > 0) greenBreakerDates.push(iso);
       }
 
       const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -662,13 +671,32 @@ export class WrapService {
           if (offDates.has(iso)) continue;
           const jsDay = new Date(t).getUTCDay();
           const dbDay = jsDay === 0 ? 6 : jsDay - 1;
-          const scheduledOnDate = timetableSlots.filter((s) => {
+          const hasArchivedOnIso = timetableSlots.some((s) => {
+            if (!s.validUntil) return false;
+            const vf = s.validFrom ? new Date(s.validFrom).toISOString().slice(0, 10) : "0000-00-00";
+            const vu = new Date(s.validUntil).toISOString().slice(0, 10);
+            return vf <= iso && vu >= iso;
+          });
+          const rawOnDate = timetableSlots.filter((s) => {
             if (s.dayOfWeek !== dbDay) return false;
-            const vf = toIsoDate(s.validFrom);
+            const vf = s.validFrom ? new Date(s.validFrom).toISOString().slice(0, 10) : "0000-00-00";
             if (vf > iso) return false;
-            if (s.validUntil && toIsoDate(s.validUntil) < iso) return false;
+            if (s.validUntil) {
+              if (new Date(s.validUntil).toISOString().slice(0, 10) < iso) return false;
+            } else if (hasArchivedOnIso) {
+              return false;
+            }
             return true;
-          }).length;
+          });
+          const seenWindows = new Set<string>();
+          let scheduledOnDate = 0;
+          for (const s of rawOnDate) {
+            const win = `${s.subjectId}_${(s.startTime || "").trim()}_${(s.endTime || "").trim()}`;
+            if (!seenWindows.has(win)) {
+              seenWindows.add(win);
+              scheduledOnDate++;
+            }
+          }
           if (scheduledOnDate > 0) {
             const markedOnDate = regularLogsByDate.get(iso) || 0;
             if (markedOnDate < scheduledOnDate) {
@@ -739,6 +767,7 @@ export class WrapService {
           name: semester.name,
           startDate: semStartIso,
           endDate: semEndIso,
+          commencementDate: scanStartIso,
           lastTeachingDate: ltdIso,
           cutoffIso,
           isPastTeachingDay,
@@ -774,7 +803,7 @@ export class WrapService {
         },
         calendarPatterns: {
           perfectDaysCount: greenDates.length,
-          bestGreenStreak: computeStreak(greenDates),
+          bestGreenStreak: computeStreak(greenDates, greenBreakerDates),
           perfectMonths,
           mixedPurpleDaysCount: mixedPurpleDates.length,
           bestMixedPurpleStreak: computeStreak(mixedPurpleDates),
@@ -858,7 +887,7 @@ Return STRICT JSON matching:
   "missingPatternHeadline": "max 18 words",
   "streakHighlightLine": "max 18 words mentioning 100% / green or purple mixed days",
   "remarksRoast": "max 22 words roasting top remarks",
-  "cancelledDayLine": "max 18 words using 'Maze hi maze' if full cancelled days > 0",
+  "cancelledDayLine": "max 18 words using 'Maze hi maze' if full cancelled days > 0 — describe as a day off or holiday, NEVER 'free attendance'",
   "extraClassLine": "max 20 words mentioning missed extra class if extraClasses.missed > 0",
   "unmarkedLine": "max 18 words noting unmarked working days or 0 unmarked discipline",
   "finaleLine": "max 14 words",

@@ -59,10 +59,10 @@ export const useAuthStore = create<AuthState>()(
 
       setAuth: (user, accessToken, refreshToken) => {
         authEpoch += 1;
-        set((state: any) => ({
+        set(() => ({
           user,
           accessToken,
-          ...(refreshToken ? { refreshToken } : {}),
+          refreshToken: refreshToken || null,
           isAuthenticated: true,
           isLoading: false,
         }));
@@ -90,15 +90,29 @@ export const useAuthStore = create<AuthState>()(
 
       logout: async (skipBackendCall = false, options?: { redirectTo?: string }) => {
         authEpoch += 1;
+        const epochAtLogout = authEpoch;
         const wasAuthenticated = get().isAuthenticated;
         const currentRefreshToken = get().refreshToken;
+        const currentAccessToken = get().accessToken;
+
+        // Clear auth state immediately so concurrent in-flight requests or subsequent setAuth() never race with stale credentials
+        set({
+          user: null,
+          accessToken: null,
+          refreshToken: null,
+          isAuthenticated: false,
+          isLoading: false,
+        });
 
         if (!skipBackendCall && wasAuthenticated) {
-          // Fire backend session & FCM token cleanup non-blockingly with a 2.5s cap so logout never hangs
+          // Fire backend session & FCM token cleanup non-blockingly using captured headers, never touching new logins
+          const cleanupHeaders = currentAccessToken
+            ? { Authorization: `Bearer ${currentAccessToken}` }
+            : undefined;
           Promise.race([
             Promise.allSettled([
-              api.patch('/users/me', { fcmToken: null }, { _skipAuthRefresh: true } as any),
-              api.post('/auth/logout', { refreshToken: currentRefreshToken }, { _skipAuthRefresh: true } as any),
+              api.patch('/users/me', { fcmToken: null }, { _skipAuthRefresh: true, headers: cleanupHeaders } as any),
+              api.post('/auth/logout', { refreshToken: currentRefreshToken }, { _skipAuthRefresh: true, headers: cleanupHeaders } as any),
             ]),
             new Promise((resolve) => setTimeout(resolve, 2500)),
           ]).catch(() => {});
@@ -129,7 +143,10 @@ export const useAuthStore = create<AuthState>()(
           'onboarding_peer_sync',
           'onboarding_dismissed',
           'attendx_synced_fcm_token',
-          'attendx_pending_mute_request'
+          'attendx_pending_mute_request',
+          'attendx_cached_linked_devices',
+          'attendx_stored_documents_cache',
+          'attendx_auto_dnd_if_granted'
         ];
         keysToRemove.forEach(k => {
           localStorage.removeItem(k);
@@ -142,21 +159,15 @@ export const useAuthStore = create<AuthState>()(
         ]);
         try {
           sessionStorage.removeItem('attendx_settings_scroll');
-        } catch (e) {}
+        } catch {}
         try {
           const m = await import('../services/NotificationService');
           await m.NotificationService.cancelAll();
         } catch (err) {
           console.error('Failed to cancel notifications on logout:', err);
         }
-        set({
-          user: null,
-          accessToken: null,
-          refreshToken: null,
-          isAuthenticated: false,
-          isLoading: false,
-        });
-        
+
+        if (getAuthEpoch() !== epochAtLogout) return;
         const authRoutes = ["/login", "/signup", "/forgot-password", "/reset-password"];
         const currentPath = typeof window !== "undefined" ? window.location.pathname : "";
         if (wasAuthenticated && !authRoutes.includes(currentPath)) {

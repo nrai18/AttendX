@@ -91,7 +91,8 @@ export const AppShell: React.FC<AppShellProps> = ({ title, onAddClick }) => {
   const isPredictive = location.pathname.startsWith("/predictive");
   const isCalendar = location.pathname.startsWith("/calendar");
   const isClassrooms = location.pathname.startsWith("/classrooms");
-  const isWrapOrWhatsNew = location.pathname.startsWith("/wrap") || location.pathname.startsWith("/replay") || location.pathname.startsWith("/whats-new");
+  const isWrapReplay = location.pathname.startsWith("/wrap") || location.pathname.startsWith("/replay");
+  const isWrapOrWhatsNew = isWrapReplay || location.pathname.startsWith("/whats-new");
 
   useLayoutEffect(() => {
     // Reset all dynamically applied page themes
@@ -117,30 +118,30 @@ export const AppShell: React.FC<AppShellProps> = ({ title, onAddClick }) => {
   }, [isSettings, isToday, isTimetable, isPredictive, isCalendar, isClassrooms]);
 
   return (
-    <div className={`min-h-screen ${isClassrooms ? "bg-white dark:bg-[#000000]" : isWrapOrWhatsNew ? "preserve-dark bg-[#0d0e0d] text-white" : isSemester ? "theme-peakpath bg-transparent" : isSettings ? "bg-transparent" : isReports ? "bg-[#FDF8F5] dark:bg-[#1A090C]" : "bg-transparent"} text-foreground flex flex-col md:flex-row antialiased ${isClassrooms ? "selection:bg-white selection:text-black" : isSettings || isSemester ? "selection:bg-primary text-primary-foreground" : "selection:bg-[#74313A] selection:text-white"}`}>
+    <div className={`${isWrapReplay ? "h-[100dvh] overflow-hidden" : "min-h-screen"} ${isClassrooms ? "bg-white dark:bg-[#000000]" : isWrapOrWhatsNew ? "preserve-dark bg-[#0d0e0d] text-white" : isSemester ? "theme-peakpath bg-transparent" : isSettings ? "bg-transparent" : isReports ? "bg-[#FDF8F5] dark:bg-[#1A090C]" : "bg-transparent"} text-foreground flex flex-col md:flex-row antialiased ${isClassrooms ? "selection:bg-white selection:text-black" : isSettings || isSemester ? "selection:bg-primary text-primary-foreground" : "selection:bg-[#74313A] selection:text-white"}`}>
       {/* Sidebar for Desktop */}
-      <Sidebar />
+      {!isWrapReplay && <Sidebar />}
 
       {/* Main Content Area */}
-      <div className={`flex-1 flex flex-col min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 ${isSubjects ? "bg-subjects-gradient" : ""}`}>
+      <div className={`flex-1 flex flex-col min-w-0 ${isWrapReplay ? "h-full overflow-hidden" : "pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6"} ${isSubjects ? "bg-subjects-gradient" : ""}`}>
         {/* Top Header */}
-        <TopBar title={title} onAddClick={onAddClick} />
+        {!isWrapReplay && <TopBar title={title} onAddClick={onAddClick} />}
 
         {/* Page Content */}
-        <main className="flex-1 w-full overflow-x-hidden max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        <main className={`flex-1 w-full max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6 ${isWrapReplay ? "h-full overflow-y-auto no-scrollbar" : "overflow-x-hidden"}`}>
           <Outlet />
         </main>
       </div>
 
       {/* Bottom Navigation for Mobile */}
-      <BottomNav />
+      {!isWrapReplay && <BottomNav />}
 
       {/* 2-Second Popup Animation Overlay */}
       <AttendanceAnimationPopup />
 
 
       {/* Floating AI Ordinance & Policy Chatbot */}
-      <FloatingChatbot />
+      {!isWrapReplay && <FloatingChatbot />}
     </div>
   );
 };

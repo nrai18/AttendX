@@ -1245,7 +1245,7 @@ export const SettingsPage: React.FC = () => {
       // Recompute local subject targets & bunkers immediately (supports offline seamlessly)
       const currSubs = useAttendanceStore.getState().subjects || [];
       const recalcSubs = currSubs.map((s: any) => {
-        const effTarget = s.targetAttendance != null ? Number(s.targetAttendance) : numericTarget;
+        const effTarget = numericTarget;
         const att = Number(s.attended) || 0;
         const tot = Number(s.total) || 0;
         const pct = tot > 0 ? (att / tot) * 100 : 0;
@@ -1254,15 +1254,22 @@ export const SettingsPage: React.FC = () => {
             ? Math.floor((att - (effTarget / 100) * tot) / (effTarget / 100))
             : 0;
         const needAttend =
-          pct < effTarget && effTarget < 100
-            ? Math.ceil(((effTarget / 100) * tot - att) / (1 - effTarget / 100))
+          pct < effTarget
+            ? effTarget < 100
+              ? Math.ceil(((effTarget / 100) * tot - att) / (1 - effTarget / 100))
+              : Math.max(0, tot - att)
             : 0;
-        return { ...s, target: effTarget, canMiss, needAttend };
+        return { ...s, target: effTarget, targetAttendance: null, canMiss, needAttend };
       });
       useAttendanceStore.setState({ targetPercentage: numericTarget, subjects: recalcSubs });
       const curSubCache = useCacheStore.getState().subjects;
       if (curSubCache) {
-        useCacheStore.getState().setCache("subjects", { ...curSubCache, stats: recalcSubs });
+        useCacheStore
+          .getState()
+          .setCache(
+            "subjects",
+            Array.isArray(curSubCache) ? recalcSubs : { ...curSubCache, stats: recalcSubs },
+          );
       }
 
       if (!res?.data?._queued && typeof navigator !== "undefined" && navigator.onLine) {
@@ -1684,6 +1691,9 @@ export const SettingsPage: React.FC = () => {
           "onboarding_sound_effects",
           "attendx_sound_effects_configured",
           "onboarding_dismissed",
+          "attendx_auto_dnd_if_granted",
+          "attendx_stored_documents_cache",
+          "attendx_cached_linked_devices",
         ];
         keysToRemove.forEach((k) => {
           Preferences.remove({ key: k }).catch(() => {});

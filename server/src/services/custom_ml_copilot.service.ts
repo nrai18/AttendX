@@ -2601,6 +2601,11 @@ export class CustomMlCopilotService {
           `Mark ${resolvedSub.name} as ${status.toUpperCase()} on ${friendlyDate}`,
           `${isDestructive ? "Destructive" : "Safe"} action: Logs ${status.toUpperCase()} for ${resolvedSub.name}${remarks ? ` (Remark: "${remarks}")` : ""}.`
         );
+        if (isDestructive) {
+          action.isDestructive = true;
+          action.requiresConfirmation = true;
+          action.category = "DESTRUCTIVE";
+        }
         const reply = `${isDestructive ? "I have staged marking" : "Marked"} **${resolvedSub.name}** as **${status.toUpperCase()}** on **${friendlyDate}**${remarks ? ` (Remark: "${remarks}")` : ""}.${isDestructive ? " Please confirm to apply." : ""}`;
         return {
           intent: "MARK_ATTENDANCE",
@@ -2628,13 +2633,19 @@ export class CustomMlCopilotService {
         for (const s of context.subjects || []) subNameById[s.id] = s.name;
         const actions = uniqueSubIds.map((subId) => {
           const sName = subNameById[subId] || "Scheduled Class";
-          return this.createAction(
+          const act = this.createAction(
             "MARK_ATTENDANCE",
             { subjectId: subId, date: dateStr, status, ...(remarks ? { remarks } : {}) },
             `subject:${sName}`,
             `Mark ${sName} as ${status.toUpperCase()} on ${friendlyDate}`,
             `${isDestructive ? "Destructive" : "Safe"} action: Logs ${status.toUpperCase()} for ${sName}${remarks ? ` (Remark: "${remarks}")` : ""}.`
           );
+          if (isDestructive) {
+            act.isDestructive = true;
+            act.requiresConfirmation = true;
+            act.category = "DESTRUCTIVE";
+          }
+          return act;
         });
         const namesList = uniqueSubIds.map((id) => subNameById[id] || id).join(", ");
         const reply = `${isDestructive ? "I have staged marking" : "Marked"} **${uniqueSubIds.length} scheduled class${uniqueSubIds.length !== 1 ? "es" : ""}** (${namesList}) on **${friendlyDate}** as **${status.toUpperCase()}**${remarks ? ` (Remark: "${remarks}")` : ""}.${isDestructive ? " Please confirm to apply." : ""}`;
@@ -3803,6 +3814,7 @@ ${ordContext}`;
           missingSubjects.push(subjectName);
           
           action.type = "ADD_EXTRA_CLASS";
+          action.category = "DESTRUCTIVE";
           action.requiresConfirmation = true;
           action.isDestructive = true;
           
@@ -4525,9 +4537,12 @@ ${ordContext}`;
       const isRemove = /(drop|remove|delete)/i.test(lower);
       const resolvedSubject = this.resolveSubject(query, context.subjects || []);
       const actionType = isRemove ? "REMOVE_SUBJECT" : "ADD_SUBJECT";
+      const actionPayload = isRemove
+        ? { subjectId: resolvedSubject.id, subjectName: resolvedSubject.name }
+        : { name: resolvedSubject.name, targetAttendance: 75 };
       const action = this.createAction(
         actionType,
-        { subjectId: resolvedSubject.id, subjectName: resolvedSubject.name },
+        actionPayload,
         `subject:${resolvedSubject.name}`,
         `${isRemove ? "Remove" : "Add"} subject ${resolvedSubject.name}`,
         `Destructive action: ${isRemove ? "Deletes subject and all attendance records." : "Adds course to timetable."}`
@@ -4748,11 +4763,7 @@ ${ordContext}`;
       };
     }
 
-    for (const [alias, fullName] of Object.entries(aliasMap)) {
-      if (new RegExp(`\\b${alias}\\b`, "i").test(lower)) {
-        return { id: `sub_${alias}`, name: fullName, target: 75, attended: 24, total: 30, matched: true };
-      }
-    }
+    // Do not fabricate fake enrolled subjects (sub_<alias>) for un-enrolled courses
 
     // Stage 2: Bounded fuzzy subject fallback when exact/code/alias matching yields 0
     const qTokens = (lower.match(/[a-z]{4,}/g) || []).filter((t) => !this.ENTITY_FUZZY_STOP_WORDS.has(t));

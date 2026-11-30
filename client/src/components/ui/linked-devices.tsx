@@ -304,6 +304,7 @@ function savePersistedSessions(data: Session[]) {
 }
 
 let cachedSessions: Session[] | null = getPersistedSessions();
+let hasFetchedLiveSessions = false;
 let cachedGpsCoords: { lat: number; lon: number; ts: number } | null = null;
 
 async function resolveDeviceGpsCoords(forceFresh = false): Promise<{ lat: number; lon: number } | null> {
@@ -386,7 +387,8 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesProps> = ({ isOpen, onClo
 
   // Pre-warm sessions and live GPS coordinates on mount so opening Linked Devices is instant (0ms spinner)
   useEffect(() => {
-    if (!cachedSessions) {
+    if (!hasFetchedLiveSessions) {
+      hasFetchedLiveSessions = true;
       api.get("/users/sessions")
         .then((res) => {
           if (Array.isArray(res.data)) {
@@ -396,6 +398,7 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesProps> = ({ isOpen, onClo
           }
         })
         .catch(() => {
+          hasFetchedLiveSessions = false;
           const persisted = getPersistedSessions();
           if (persisted) {
             cachedSessions = persisted;

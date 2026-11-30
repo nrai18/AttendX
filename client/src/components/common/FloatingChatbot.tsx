@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { api } from "../../lib/api";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { 
@@ -336,6 +337,7 @@ export const FloatingChatbot: React.FC = () => {
   }, [isVoiceOpen]);
 
   const { overallPercentage, targetPercentage, totalAttended, totalClasses, subjects, hasActiveSemester, fetchStats } = useAttendanceStore();
+  useScrollLock(isOpen);
   const user = useAuthStore((state) => state.user);
 
   const [messages, setMessages] = useState<Message[]>(() => {
@@ -716,27 +718,59 @@ export const FloatingChatbot: React.FC = () => {
   const executePendingActions = async (msgId: string) => {
     setMessages(prev => prev.map(m => m.id === msgId ? { ...m, isExecutingAction: true } : m));
     let globalRefresh = false;
+    let timetableMutated = false;
+    let anySucceeded = false;
+    let failedCount = 0;
     const targetMsg = messagesRef.current.find(m => m.id === msgId);
-    if (!targetMsg || !targetMsg.pendingActions) return;
+    if (!targetMsg || !targetMsg.pendingActions) {
+      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, isExecutingAction: false } : m));
+      return;
+    }
+    if (!executeActionRef.current) {
+      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, isExecutingAction: false } : m));
+      toast.error("Action handler is still initializing. Please try again.");
+      return;
+    }
+
+    const TIMETABLE_MUTATING_TYPES = new Set([
+      "ADD_EXTRA_CLASS",
+      "DROP_SUBJECT_FROM_TIMETABLE",
+      "ADD_TIMETABLE_SLOT",
+      "REMOVE_TIMETABLE_SLOT",
+      "SHIFT_TIMETABLE_SLOT",
+      "SWAP_TIMETABLE_DAYS",
+      "SHIFT_TIMETABLE_DAY",
+    ]);
 
     for (const action of targetMsg.pendingActions) {
        try {
          const refreshed = await executeActionRef.current(action);
+         anySucceeded = true;
          if (refreshed) globalRefresh = true;
-       } catch(e) {
+         if (TIMETABLE_MUTATING_TYPES.has(action.type)) timetableMutated = true;
+       } catch (e: any) {
+         failedCount++;
          console.error("Failed to execute pending action:", e);
+         toast.error(e?.response?.data?.message || e?.message || `Failed to execute ${action.type}`);
        }
     }
     if (globalRefresh) {
        window.dispatchEvent(new Event("attendance-updated"));
        window.dispatchEvent(new Event("subject-updated"));
+       if (timetableMutated) {
+         window.dispatchEvent(new Event("timetable-updated"));
+       }
     }
-    setMessages(prev => prev.map(m => m.id === msgId ? { ...m, isExecutingAction: false, actionsExecuted: true } : m));
-    setMessages(prev => prev.map(m => m.id === msgId ? { ...m, isExecutingAction: false, actionsExecuted: true } : m));
+    setMessages(prev =>
+      prev.map(m =>
+        m.id === msgId
+          ? { ...m, isExecutingAction: false, actionsExecuted: anySucceeded && failedCount === 0 }
+          : m
+      )
+    );
   };
 
   const cancelPendingActions = (msgId: string) => {
-    setMessages(prev => prev.map(m => m.id === msgId ? { ...m, pendingActions: undefined, actionsExecuted: false } : m));
     setMessages(prev => prev.map(m => m.id === msgId ? { ...m, pendingActions: undefined, actionsExecuted: false } : m));
   };
 
@@ -1067,7 +1101,9 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
       executeActionRef.current = async (action: any) => {
         let refresh = false;
         const activeSemesterId =
-          action.payload?.semesterId ||
+          (action.payload?.semesterId && action.payload.semesterId !== "sem_active"
+            ? action.payload.semesterId
+            : null) ||
           useAttendanceStore.getState().activeSemesterId ||
           useCacheStore.getState().timetable?.activeSemester?.id;
 
@@ -1084,8 +1120,8 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           navigate(`/today?date=${action.payload.date}`);
           refresh = true;
         } else if (action.type === 'REMOVE_ATTENDANCE') {
-          const startDate = new Date(action.payload.date);
-          const endDate = action.payload.endDate ? new Date(action.payload.endDate) : startDate;
+          const startDate = new Date(`${String(action.payload.date).slice(0, 10)}T00:00:00`);
+          const endDate = action.payload.endDate ? new Date(`${String(action.payload.endDate).slice(0, 10)}T00:00:00`) : startDate;
           let curr = new Date(startDate);
           
           while(curr <= endDate) {
@@ -1113,8 +1149,8 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           navigate(`/today?date=${action.payload.date}`);
           refresh = true;
         } else if (action.type === 'MARK_FULL_DAY_OFF') {
-          const startDate = new Date(action.payload.date);
-          const endDate = action.payload.endDate ? new Date(action.payload.endDate) : startDate;
+          const startDate = new Date(`${String(action.payload.date).slice(0, 10)}T00:00:00`);
+          const endDate = action.payload.endDate ? new Date(`${String(action.payload.endDate).slice(0, 10)}T00:00:00`) : startDate;
           const excludeIds = action.payload.excludeSubjectIds || [];
           
           let curr = new Date(startDate);
@@ -1146,7 +1182,11 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           useAuthStore.getState().setUser(res.data);
           refresh = true;
         } else if (action.type === 'ADD_SUBJECT') {
-          await api.post("/subjects", action.payload);
+          await api.post("/subjects", {
+            name: action.payload.name || action.payload.subjectName,
+            code: action.payload.code,
+            targetAttendance: action.payload.targetAttendance ?? action.payload.target ?? 75,
+          });
           refresh = true;
         } else if (action.type === 'REMOVE_SUBJECT') {
           await api.delete(`/subjects/${action.payload.subjectId}`).catch((e: any) => {
@@ -1157,7 +1197,11 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           await api.patch(`/subjects/${action.payload.subjectId}`, action.payload.updates);
           refresh = true;
         } else if (action.type === 'DROP_SUBJECT_FROM_TIMETABLE') {
-          await api.delete(`/timetable/semester/${action.payload.semesterId}/subject/${action.payload.subjectId}/slots`).catch((e: any) => {
+          const targetSemesterId =
+            action.payload.semesterId && action.payload.semesterId !== "sem_active"
+              ? action.payload.semesterId
+              : activeSemesterId;
+          await api.delete(`/timetable/semester/${targetSemesterId}/subject/${action.payload.subjectId}/slots`).catch((e: any) => {
             if (e?.response?.status !== 404) throw e;
           });
           refresh = true;
@@ -1250,11 +1294,14 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
             });
             refresh = true;
           } else {
-            console.error("Could not find timetable slot to remove.");
+            throw new Error("Could not find matching timetable slot to remove.");
           }
         } else if (action.type === 'SHIFT_TIMETABLE_SLOT') {
           // Fetch timetable to find the slot
-          const targetSemesterId = action.payload.semesterId || activeSemesterId;
+          const targetSemesterId =
+            action.payload.semesterId && action.payload.semesterId !== "sem_active"
+              ? action.payload.semesterId
+              : activeSemesterId;
           const ttRes = await api.get(`/timetable/${targetSemesterId}`);
           const timetable = ttRes.data;
           // Find the slot matching subjectId and dayOfWeek
@@ -1271,7 +1318,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
             });
             refresh = true;
           } else {
-            console.error("Could not find timetable slot to shift.");
+            throw new Error("Could not find matching timetable slot to shift.");
           }
         } else if (action.type === 'SWAP_TIMETABLE_DAYS') {
           await api.post(`/timetable/days/swap`, {
@@ -1291,8 +1338,11 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           // Bug Fix: AI hallucinates the 'Z' on local times. Strip it and parse as local time to convert correctly.
           let safeDeadline = action.payload.deadline;
           if (safeDeadline) {
-             safeDeadline = safeDeadline.replace("Z", ""); // Force local time parsing
-             safeDeadline = new Date(safeDeadline).toISOString();
+            const parsedDeadline = new Date(String(safeDeadline).replace("Z", ""));
+            if (isNaN(parsedDeadline.getTime())) {
+              throw new Error(`Invalid assignment deadline: "${safeDeadline}"`);
+            }
+            safeDeadline = parsedDeadline.toISOString();
           }
           await api.post(`/assignments`, {
             title: action.payload.title,
@@ -1339,7 +1389,8 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           const isDestructive =
             DESTRUCTIVE_ACTIONS.has(rawAction.type) ||
             Boolean(rawAction.isDestructive) ||
-            Boolean(rawAction.requiresConfirmation);
+            Boolean(rawAction.requiresConfirmation) ||
+            (Boolean(data.requiresConfirmation) && rawAction.type === "MARK_ATTENDANCE");
 
           const action: ActionPayload = {
             id: rawAction.id || `act_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
@@ -1371,6 +1422,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
       if (shouldRefresh) {
         window.dispatchEvent(new Event("attendance-updated"));
         window.dispatchEvent(new Event("subject-updated"));
+        window.dispatchEvent(new Event("timetable-updated"));
       }
 
       if (data.simulation) {
@@ -1408,12 +1460,20 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
         return;
       }
       console.error("AI Chat error:", err);
-      // Immediately flag server as offline so yellow status dot & offline warning banner activate
-      setIsServerOnline(false);
+      const status = err?.response?.status;
+      const isNetworkOr5xx = !err?.response || status === 0 || status >= 500 || err?.code === "ECONNABORTED";
+      if (isNetworkOr5xx) {
+        setIsServerOnline(false);
+      }
+      const backendMsg = err?.response?.data?.reply || err?.response?.data?.message;
       const errorMessage: Message = {
         id: String(Date.now() + 1),
         role: "assistant",
-        content: "I am currently offline or unable to reach the AI service. Please check your internet connection.",
+        content:
+          backendMsg ||
+          (isNetworkOr5xx
+            ? "I am currently offline or unable to reach the AI service. Please check your internet connection."
+            : "Unable to process that request right now. Please try again."),
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
       };
       setMessages(prev => {

@@ -16,7 +16,7 @@ export class UpdateManager {
     nativeInfo?: NativeUpdateInfo;
   }> {
     // 0. Eligibility Gate: Verify native Android runtime + Linked Devices session
-    const gate = await verifyNativeUpdaterEligibility(true);
+    const gate = await verifyNativeUpdaterEligibility(force);
     if (!gate.eligible) {
       this.activeNativeUpdate = null;
       this.isDismissed = true;

@@ -62,12 +62,22 @@ export const useOfflineStore = create<OfflineState>()(
                   JSON.stringify(q.data) === JSON.stringify(req.data),
               );
           if (existingIdx !== -1) {
-            const nextQueue = [...state.queue];
-            nextQueue[existingIdx] = {
-              ...nextQueue[existingIdx],
+            const existingItem = state.queue[existingIdx];
+            const updatedItem = {
+              ...existingItem,
               ...req,
               timestamp: Date.now(),
             };
+            const hasLaterSameEndpoint = state.queue
+              .slice(existingIdx + 1)
+              .some((q) => q.url === req.url || (req.tempId && JSON.stringify(q.data || "").includes(req.tempId)));
+            const nextQueue = hasLaterSameEndpoint
+              ? [
+                  ...state.queue.slice(0, existingIdx),
+                  ...state.queue.slice(existingIdx + 1),
+                  updatedItem,
+                ]
+              : state.queue.map((q, idx) => (idx === existingIdx ? updatedItem : q));
             broadcastQueueUpdate(nextQueue);
             return { queue: nextQueue };
           }
@@ -108,7 +118,7 @@ export const useOfflineStore = create<OfflineState>()(
         isFlushingMutex = true;
         set({ isSyncing: true });
 
-        // Safety watchdog: Automatically release lock if sync hangs or freezes
+        // Safety watchdog: Automatically release lock if sync stalls beyond 45s
         clearTimeout(syncWatchdogTimer);
         syncWatchdogTimer = setTimeout(() => {
           if (useOfflineStore.getState().isSyncing || isFlushingMutex) {
@@ -116,7 +126,7 @@ export const useOfflineStore = create<OfflineState>()(
             isFlushingMutex = false;
             useOfflineStore.setState({ isSyncing: false });
           }
-        }, 15000);
+        }, 45000);
         // Pre-Flight Check: Never replay if the backend server is offline or restarting
         let isBackendReachable = false;
         try {
@@ -230,11 +240,11 @@ export const useOfflineStore = create<OfflineState>()(
 
           // Process compacted queue in sequential order
           for (const req of compactedQueue) {
-            // Respect exponential backoff on previously failed 500s/timeouts
+            // Respect exponential backoff on previously failed 500s/timeouts without letting later dependent mutations overtake
             if (req.lastAttempt && (req.retryCount || 0) > 0) {
               const backoffMs = Math.min(30000, Math.pow(2, req.retryCount || 1) * 2000);
               if (now - req.lastAttempt < backoffMs) {
-                continue;
+                break;
               }
             }
             try {
@@ -485,6 +495,11 @@ export const useOfflineStore = create<OfflineState>()(
               useCacheStore.setState({
                 calendar: {},
                 today: {},
+                timetable: null,
+                archived_timetables: null,
+                subjects: null,
+                subjects_overview: null,
+                classroom_feeds: {},
                 subject_logs: {},
                 all_logs: null,
                 insights: null,
@@ -492,8 +507,8 @@ export const useOfflineStore = create<OfflineState>()(
               });
               const nowLocal = new Date();
               const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
-              const touchedAssignments = syncedItems.some((s) =>
-                s.url.includes("/assignments"),
+              const touchedAssignments = compactedQueue.some((s) =>
+                String(s.url || "").includes("/assignments"),
               );
               await Promise.allSettled([
                 useAttendanceStore.getState().fetchStats(true),

@@ -50,7 +50,7 @@ export function useNativeUpdates() {
           setIsSheetOpen(true);
         }
       } else {
-        setPhase(res.status === "up-to-date" ? "up-to-date" : "error");
+        setPhase(res.status === "up-to-date" ? "up-to-date" : (manual ? "error" : "idle"));
       }
     } catch (e: any) {
       setPhase("error");

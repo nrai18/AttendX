@@ -95,22 +95,24 @@ export class SemesterService {
   }
 
   static async createSemester(userId: string, data: any) {
-    // If setting active, deactivate others
-    if (data.isActive) {
-      await prisma.semester.updateMany({
-        where: { userId, isActive: true },
-        data: { isActive: false },
-      });
-    }
+    const semester = await prisma.$transaction(async (tx) => {
+      // If setting active, deactivate others atomically
+      if (data.isActive) {
+        await tx.semester.updateMany({
+          where: { userId, isActive: true },
+          data: { isActive: false },
+        });
+      }
 
-    const semester = await prisma.semester.create({
-      data: {
-        userId,
-        name: data.name,
-        startDate: new Date(data.startDate),
-        endDate: new Date(data.endDate),
-        isActive: data.isActive ?? true,
-      },
+      return tx.semester.create({
+        data: {
+          userId,
+          name: data.name,
+          startDate: new Date(data.startDate),
+          endDate: new Date(data.endDate),
+          isActive: data.isActive ?? true,
+        },
+      });
     });
     await Promise.all([
       CacheService.del(userId, "onboarding:status"),
@@ -136,13 +138,15 @@ export class SemesterService {
       throw new Error("Semester not found");
     }
 
-    await prisma.semester.updateMany({
-      where: { userId, isActive: true },
-      data: { isActive: false },
-    });
-    const updatedSemester = await prisma.semester.update({
-      where: { id: semester.id },
-      data: { isActive: true },
+    const updatedSemester = await prisma.$transaction(async (tx) => {
+      await tx.semester.updateMany({
+        where: { userId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.semester.update({
+        where: { id: semester.id },
+        data: { isActive: true },
+      });
     });
     await Promise.all([
       CacheService.del(userId, "onboarding:status"),
@@ -260,11 +264,11 @@ export class SemesterService {
     const nextSemesterType: 'odd' | 'even' = nextSemNum % 2 !== 0 ? 'odd' : 'even';
 
     const currentEnd = new Date(activeSemester.endDate);
-    let nextYear = currentEnd.getFullYear();
+    let nextYear = currentEnd.getUTCFullYear();
     if (nextSemesterType === 'even') {
       const currentStart = new Date(activeSemester.startDate);
-      if (currentStart.getMonth() >= 6) {
-        nextYear = currentStart.getFullYear() + 1;
+      if (currentStart.getUTCMonth() >= 6) {
+        nextYear = currentStart.getUTCFullYear() + 1;
       }
     }
 
@@ -531,7 +535,7 @@ export class SemesterService {
         syncHolidayList: data.autoSyncHolidays !== false,
         syncAcademicCalendar: data.autoSyncCalendar !== false,
         semesterNumber: data.semesterNumber,
-        year: new Date(data.startDate).getFullYear(),
+        year: new Date(data.startDate).getUTCFullYear(),
         rewriteExisting: true,
       }).catch((err) => {
         console.error("[SemesterService] Auto-sync failed in background during transition:", err);

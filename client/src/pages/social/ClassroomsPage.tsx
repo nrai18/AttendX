@@ -129,7 +129,7 @@ export const ClassroomsPage = () => {
     };
 
     const unsubCache = useCacheStore.subscribe((state) => {
-      if (Array.isArray(state.classrooms) && state.classrooms.length > 0) {
+      if (Array.isArray(state.classrooms)) {
         setClassrooms((prev) => {
           if (JSON.stringify(prev) !== JSON.stringify(state.classrooms)) {
             return state.classrooms as Classroom[];
@@ -316,10 +316,11 @@ export const ClassroomsPage = () => {
       setShowJoinModal(false);
       setJoinCodeInput("");
       setInlineJoinCode("");
-      if (res.data?.id) {
-        setNewlyCreatedHubId(res.data.id);
+      const joinedHub = res.data?.classroom || res.data;
+      if (joinedHub?.id) {
+        setNewlyCreatedHubId(joinedHub.id);
         setTimeout(() => {
-          setNewlyCreatedHubId((curr) => (curr === res.data.id ? null : curr));
+          setNewlyCreatedHubId((curr) => (curr === joinedHub.id ? null : curr));
         }, 1400);
       }
       SoundFX.playWhooshSound(0.26);
@@ -327,7 +328,7 @@ export const ClassroomsPage = () => {
       triggerDynamicHUD({
         type: "success",
         label: "Classroom Hub Joined!",
-        subtitle: `${res.data?.name || targetCode} synced to your agenda`,
+        subtitle: `${joinedHub?.name || targetCode} synced to your agenda`,
         durationMs: 4400,
       });
       try {
@@ -415,8 +416,10 @@ export const ClassroomsPage = () => {
 
       const deletePromise = api.delete(`/classrooms/${classroomId}`).catch((error: any) => {
         if (targetClassroom) {
-          const restored = [...(useCacheStore.getState().classrooms || []), targetClassroom];
-          useCacheStore.getState().cacheClassrooms(restored);
+          const cur = useCacheStore.getState().classrooms || [];
+          if (!cur.some((c: any) => c.id === targetClassroom.id)) {
+            useCacheStore.getState().cacheClassrooms([...cur, targetClassroom]);
+          }
         }
         throw error;
       });
@@ -468,8 +471,10 @@ export const ClassroomsPage = () => {
 
       const leavePromise = api.delete(`/classrooms/${classroomId}/leave`).catch((error: any) => {
         if (targetClassroom) {
-          const restored = [...(useCacheStore.getState().classrooms || []), targetClassroom];
-          useCacheStore.getState().cacheClassrooms(restored);
+          const cur = useCacheStore.getState().classrooms || [];
+          if (!cur.some((c: any) => c.id === targetClassroom.id)) {
+            useCacheStore.getState().cacheClassrooms([...cur, targetClassroom]);
+          }
         }
         throw error;
       });

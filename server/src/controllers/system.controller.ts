@@ -15,9 +15,41 @@ export class SystemController {
   static async getUpdateManifest(req: Request, res: Response) {
     const manifest = {
       appDownloadLink: sanitizeDownloadUrl(process.env.APP_DOWNLOAD_LINK),
-      latestVersion: "4.5.0",
-      title: "Semester Replay, Auto-DND & Smart Calendar Transitions",
+      latestVersion: "4.5.1",
+      title: "Timetable Sync, Offline Integrity & Precision Hardening",
       changelog: [
+        {
+          "version": "4.5.1",
+          "date": "Nov 30, 2026",
+          "title": "Timetable Sync, Offline Integrity & Precision Hardening",
+          "sections": [
+            {
+              "title": "Release Highlights (v4.5.1)",
+              "items": [
+                {
+                  "icon": "📅",
+                  "text": "Archived Timetable & Calendar UTC Sync: Eliminated +5:30 IST date boundary shifts across Calendar, Today, and Semester Replay so archived timetables never bleed into active schedule dates."
+                },
+                {
+                  "icon": "🔐",
+                  "text": "Auth Epoch & Session Hardening: Prevented stale in-flight 401 refresh failures from logging out fresh Google sessions and synced Linked Devices app version tags after upgrades."
+                },
+                {
+                  "icon": "🔔",
+                  "text": "Multi-Day Event Day X/Y & Vacation Quiet Mode: Consolidated multi-day exam/fest alerts into clean Day 1/N notifications and suppressed routine class reminders during vacations."
+                },
+                {
+                  "icon": "📊",
+                  "text": "Precision Runway & Forecast Math: Replaced floating-point target formulas with exact integer-scaled math across Subjects, Reports, Forecast, and Android Widgets, and fixed Android WebView scroll locking on Replay & Copilot overlays."
+                },
+                {
+                  "icon": "🛡️",
+                  "text": "Offline Queue, Peer Sync & Native Bridge Reliability: Added Peer Sync offline connectivity checks, atomic Subject/Semester database transactions, idempotent 404 deletions, and hardened ApkUpdater download concurrency."
+                }
+              ]
+            }
+          ]
+        },
         {
           "version": "4.5.0",
           "date": "Nov 25, 2026",

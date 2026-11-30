@@ -229,8 +229,10 @@ export class ClassroomService {
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
 
-    const startOfToday = new Date();
-    startOfToday.setUTCHours(0, 0, 0, 0);
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const startOfToday = new Date(
+      Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 5.5 * 3600 * 1000
+    );
     const [assignments, totalMembers] = await Promise.all([
       prisma.assignment.findMany({
         where: {

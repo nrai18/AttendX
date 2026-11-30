@@ -14,9 +14,15 @@ export class CacheService {
   private static readonly BOOT_EPOCH = Date.now().toString(36);
   private static l1Cache = new Map<string, L1Entry>();
   private static pendingFetches = new Map<string, Promise<any>>();
+  private static bgRefreshes = new Set<string>();
   private static userGenerations = new Map<string, number>();
   private static pendingRedisInvalidations = new Set<string>();
   private static isRedisListenerAttached = false;
+
+  private static extractAgendaIsoDate(specificKey: string): string | null {
+    const m = specificKey.match(/^agenda:(?:v\d+:)?(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : null;
+  }
 
   private static ensureRedisReconnectFlush() {
     if (this.isRedisListenerAttached) return;
@@ -26,8 +32,8 @@ export class CacheService {
       if (this.pendingRedisInvalidations.size === 0 || redisClient.status !== 'ready') return;
       const users = Array.from(this.pendingRedisInvalidations);
       for (const uid of users) {
-        this.pendingRedisInvalidations.delete(uid);
         await this.flushRedisKeysForUser(uid);
+        this.pendingRedisInvalidations.delete(uid);
       }
     };
 
@@ -43,6 +49,7 @@ export class CacheService {
     try {
       const keysToDelete: string[] = [
         `backup:predictive_insights:${userId}`,
+        `backup:predictive_insights_v2:${userId}`,
         `rag_cache:${userId}`,
       ];
       const [trackedV1, trackedV2, trackedV3, trackedV4] = await Promise.all([
@@ -120,11 +127,13 @@ export class CacheService {
     const fullKey = this.buildKey(userId, specificKey);
     // Never cache an empty weekday agenda in 24h Redis (prevents transient empty responses from sticking)
     if (specificKey.startsWith("agenda:") && Array.isArray(value) && value.length === 0) {
-      const datePart = specificKey.slice("agenda:".length);
-      const d = new Date(`${datePart}T00:00:00Z`);
-      const utcDay = d.getUTCDay();
-      if (utcDay >= 1 && utcDay <= 5) {
-        return;
+      const datePart = this.extractAgendaIsoDate(specificKey);
+      if (datePart) {
+        const d = new Date(`${datePart}T00:00:00Z`);
+        const utcDay = d.getUTCDay();
+        if (utcDay >= 1 && utcDay <= 5) {
+          return;
+        }
       }
     }
     // Never persist empty subjects in long-lived Redis; keep in short L1 only
@@ -174,10 +183,11 @@ export class CacheService {
     const l1 = this.l1Cache.get(fullKey);
     const now = Date.now();
     if (l1 && now < l1.staleUntil) {
-      // If entry is stale (>30m old) and not already refreshing, trigger background refresh without blocking caller (0ms return!)
-      if (now >= l1.freshUntil && !this.pendingFetches.has(fullKey)) {
+      // If entry is stale (>30m old) and not already refreshing, trigger background refresh without storing void promise in pendingFetches
+      if (now >= l1.freshUntil && !this.bgRefreshes.has(fullKey) && !this.pendingFetches.has(fullKey)) {
         const genAtStart = this.userGenerations.get(userId) || 0;
-        const bgPromise = (async () => {
+        this.bgRefreshes.add(fullKey);
+        (async () => {
           try {
             const fresh = await fetcher();
             const currentGen = this.userGenerations.get(userId) || 0;
@@ -187,10 +197,9 @@ export class CacheService {
           } catch {
             // Keep serving stale L1 entry on transient DB error
           } finally {
-            this.pendingFetches.delete(fullKey);
+            this.bgRefreshes.delete(fullKey);
           }
         })();
-        this.pendingFetches.set(fullKey, bgPromise);
       }
       return l1.value as T;
     }
@@ -209,9 +218,8 @@ export class CacheService {
           const cached = await this.get<T>(fullKey, userId);
           if (cached !== null) {
             if (specificKey.startsWith("agenda:") && Array.isArray(cached) && cached.length === 0) {
-              const datePart = specificKey.slice("agenda:".length);
-              const d = new Date(`${datePart}T00:00:00Z`);
-              const utcDay = d.getUTCDay();
+              const datePart = this.extractAgendaIsoDate(specificKey);
+              const utcDay = datePart ? new Date(`${datePart}T00:00:00Z`).getUTCDay() : -1;
               if (utcDay >= 1 && utcDay <= 5) {
                 this.l1Cache.delete(fullKey);
               } else {
@@ -286,6 +294,7 @@ export class CacheService {
       }
     }
     this.l1Cache.delete(`backup:predictive_insights:${userId}`);
+    this.l1Cache.delete(`backup:predictive_insights_v2:${userId}`);
     this.l1Cache.delete(`rag_cache:${userId}`);
 
     for (const key of this.pendingFetches.keys()) {

@@ -9,6 +9,7 @@ import { useBackHandlerStore } from "../../stores/backHandlerStore";
 import { useScrollLock } from "../../hooks/useScrollLock";
 import { WrapSnapshot, WrapCopyPayload, buildLocalRemarkQuip } from "../../utils/wrapEngine";
 import { ensureLocalAvatarDataUrl, getCachedLocalAvatar, normalizeRawAvatarUrl } from "../../utils/avatarCache";
+import { buildSemesterHeatmapRows } from "./WrapMotionPrimitives";
 
 function resolveAvatarUrl(url?: string | null): string | null {
   return normalizeRawAvatarUrl(url);
@@ -21,7 +22,7 @@ interface WrapShareSheetProps {
   onClose: () => void;
   snapshot: WrapSnapshot;
   copy: WrapCopyPayload;
-  slideIndex?: number; // -1 = full overview poster, 0..8 = tailored story card poster
+  slideIndex?: number; // -1 = full overview poster, 0..9 = tailored story card poster
   storyPosition?: number;
   totalSlides?: number;
   selectedRemark?: string;
@@ -35,6 +36,7 @@ const SLIDE_NAMES = [
   "Top Subjects",
   "Monthly Arc",
   "Streak Signature",
+  "Streak Heatmap",
   "Missing Pattern",
   "Remarks & Mazaa",
   "AttendX Persona",
@@ -216,9 +218,10 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
       3: { c1: "#2e2926", c2: "#181514", c3: "#110f0f", accent: "#b7f357", sub: "#d6d3d1", tintFill: "rgba(255,255,255,0.08)", tintBorder: "rgba(255,255,255,0.16)" },
       4: { c1: "#523422", c2: "#2b1b13", c3: "#150e0a", accent: "#fbbf24", sub: "#fde68a", tintFill: "rgba(251,191,36,0.14)", tintBorder: "rgba(251,191,36,0.32)" },
       5: { c1: "#37233f", c2: "#1e1323", c3: "#100b13", accent: "#c084fc", sub: "#d8b4fe", tintFill: "rgba(192,132,252,0.14)", tintBorder: "rgba(192,132,252,0.35)" },
-      6: { c1: "#415822", c2: "#243312", c3: "#111909", accent: "#b7f357", sub: "#d9f99d", tintFill: "rgba(183,243,87,0.12)", tintBorder: "rgba(183,243,87,0.28)" },
-      7: { c1: "#3d242e", c2: "#22141a", c3: "#130b0e", accent: "#fda4af", sub: "#fecdd3", tintFill: "rgba(251,113,133,0.16)", tintBorder: "rgba(253,164,175,0.38)" },
-      8: { c1: "#5b1826", c2: "#2f0e15", c3: "#14080b", accent: "#b7f357", sub: "#fda4af", tintFill: "rgba(0,0,0,0.40)", tintBorder: "rgba(255,255,255,0.18)" },
+      6: { c1: "#1d5e24", c2: "#0e3313", c3: "#071909", accent: "#6ee755", sub: "#bbf7d0", tintFill: "rgba(110,231,85,0.14)", tintBorder: "rgba(110,231,85,0.32)" },
+      7: { c1: "#415822", c2: "#243312", c3: "#111909", accent: "#b7f357", sub: "#d9f99d", tintFill: "rgba(183,243,87,0.12)", tintBorder: "rgba(183,243,87,0.28)" },
+      8: { c1: "#3d242e", c2: "#22141a", c3: "#130b0e", accent: "#fda4af", sub: "#fecdd3", tintFill: "rgba(251,113,133,0.16)", tintBorder: "rgba(253,164,175,0.38)" },
+      9: { c1: "#5b1826", c2: "#2f0e15", c3: "#14080b", accent: "#b7f357", sub: "#fda4af", tintFill: "rgba(0,0,0,0.40)", tintBorder: "rgba(255,255,255,0.18)" },
     };
 
     const THEME_PALETTES: Record<Exclude<PosterTheme, "native">, CardPalette> = {
@@ -1087,7 +1090,133 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
       ctx.font = "500 29px Geist, sans-serif";
       wrapTextLines(ctx, copy.cancelledDayLine, 84, 1445, W - 168, 42, 3);
     } else if (activeIdx === 6) {
-      // SLIDE 6: CLASS MISSING PATTERN — Weekday Progress Bars + BEST/PEAK MISS Badges + 2x2 Risk Grid
+      // SLIDE 6: BITCHORD-STYLE STREAK HEATMAP GRID
+      const streakLen = snapshot.calendarPatterns.bestGreenStreak.length;
+      const topMonth = [...snapshot.months].sort((a, b) => b.pct - a.pct)[0];
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 58px Geist, sans-serif";
+      ctx.fillText("Your longest green streak was", 84, 270);
+
+      ctx.fillStyle = "#6ee755";
+      ctx.font = "900 108px Geist, sans-serif";
+      ctx.fillText(`${streakLen} ${streakLen === 1 ? "Day" : "Days"}`, 84, 392);
+
+      if (snapshot.calendarPatterns.bestGreenStreak.startDate) {
+        ctx.fillStyle = "rgba(187,247,208,0.85)";
+        ctx.font = "600 28px 'JetBrains Mono', monospace";
+        ctx.fillText(
+          `${snapshot.calendarPatterns.bestGreenStreak.startDate} → ${snapshot.calendarPatterns.bestGreenStreak.endDate}`,
+          84,
+          448,
+        );
+      }
+
+      // Heatmap Grid Card
+      ctx.fillStyle = "rgba(0,0,0,0.36)";
+      ctx.strokeStyle = "rgba(255,255,255,0.14)";
+      ctx.lineWidth = 2;
+      drawRoundRect(ctx, 84, 510, W - 168, 760, 44);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(167,243,208,0.82)";
+      ctx.font = "700 24px 'JetBrains Mono', monospace";
+      ctx.fillText("SEMESTER PULSE GRID", 132, 578);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.fillText(`PEAK STREAK: ${streakLen}D`, W - 132, 578);
+      ctx.textAlign = "left";
+
+      const heatmapRows = buildSemesterHeatmapRows({
+        startDate: snapshot.semester.startDate,
+        endDate: snapshot.semester.endDate,
+        commencementDate: snapshot.semester.commencementDate,
+        lastTeachingDate: snapshot.semester.lastTeachingDate || snapshot.semester.cutoffIso,
+        peakDate: snapshot.calendarPatterns.bestGreenStreak.endDate || snapshot.calendarPatterns.bestGreenStreak.startDate,
+        months: snapshot.months,
+      });
+      const COLS = 31;
+      const cellSize = 20;
+      const cellGap = 6;
+      const startX = 174;
+      const startY = 635;
+      const rowStep = Math.min(72, Math.max(46, Math.floor(540 / Math.max(1, heatmapRows.length))));
+
+      heatmapRows.forEach((row, rIdx) => {
+        const cy = startY + rIdx * rowStep;
+        ctx.fillStyle = "rgba(255,255,255,0.6)";
+        ctx.font = "700 22px 'JetBrains Mono', monospace";
+        ctx.fillText(row.letter, 132, cy + 17);
+
+        for (let cIdx = 0; cIdx < COLS; cIdx++) {
+          const tone = row.cells[cIdx];
+          if (tone === "out") continue;
+          ctx.fillStyle =
+            tone === "peak"
+              ? "#ffffff"
+              : tone === "boundary"
+              ? "#38bdf8"
+              : tone === "green"
+              ? "#6ee755"
+              : tone === "purple"
+              ? "#c084fc"
+              : tone === "red"
+              ? "#fb7185"
+              : tone === "yellow"
+              ? "#fbbf24"
+              : "rgba(255,255,255,0.09)";
+          drawRoundRect(ctx, startX + cIdx * (cellSize + cellGap), cy, cellSize, cellSize, 5);
+          ctx.fill();
+        }
+      });
+
+      // Heatmap Legend inside card bottom (y = 1206)
+      const legendItems = [
+        { label: "100%", color: "#6ee755" },
+        { label: "Mixed", color: "#c084fc" },
+        { label: "Missed", color: "#fb7185" },
+        { label: "Off", color: "#fbbf24" },
+        { label: "Start/End", color: "#38bdf8" },
+        { label: "Peak", color: "#ffffff" },
+      ];
+      const legendY = 1204;
+      const legendSpan = (W - 264) / legendItems.length;
+      ctx.font = "700 20px 'JetBrains Mono', monospace";
+      legendItems.forEach((item, idx) => {
+        const lx = 132 + idx * legendSpan;
+        ctx.fillStyle = item.color;
+        drawRoundRect(ctx, lx, legendY, 18, 18, 4);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.72)";
+        ctx.fillText(item.label, lx + 26, legendY + 16);
+      });
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 36px Geist, sans-serif";
+      ctx.fillText(`${snapshot.calendarPatterns.perfectDaysCount} full 100% green days logged`, 84, 1368);
+      ctx.fillStyle = "rgba(255,255,255,0.72)";
+      ctx.font = "500 28px Geist, sans-serif";
+      ctx.fillText(
+        topMonth
+          ? `Peak consistency in ${topMonth.label} (${topMonth.pct}% attended).`
+          : "Every green cell marks a 100% attended day.",
+        84,
+        1420,
+      );
+      const commencementStr = snapshot.semester.commencementDate || snapshot.semester.startDate;
+      const ltdStr = snapshot.semester.lastTeachingDate || snapshot.semester.cutoffIso;
+      if (commencementStr || ltdStr) {
+        ctx.fillStyle = "rgba(125,211,252,0.88)";
+        ctx.font = "600 24px 'JetBrains Mono', monospace";
+        ctx.fillText(
+          `Commencement: ${commencementStr || "—"}  •  Last Teaching Day: ${ltdStr || "—"}`,
+          84,
+          1474,
+        );
+      }
+    } else if (activeIdx === 7) {
+      // SLIDE 7: CLASS MISSING PATTERN — Weekday Progress Bars + BEST/PEAK MISS Badges + 2x2 Risk Grid
       const bestDay = [...snapshot.missingPatterns.weekdays].sort((a, b) => b.attendPct - a.attendPct)[0]?.day;
       const worstDay = [...snapshot.missingPatterns.weekdays].sort((a, b) => b.missPct - a.missPct)[0]?.day;
 
@@ -1159,8 +1288,8 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
           ctx.textAlign = "left";
         });
       }
-    } else if (activeIdx === 7) {
-      // SLIDE 7: REMARKS ARCHIVE — Full Remark Deck + Active Roast Box
+    } else if (activeIdx === 8) {
+      // SLIDE 8: REMARKS ARCHIVE — Full Remark Deck + Active Roast Box
       const allRemarks = snapshot.remarksTape;
       const displayRemarks = allRemarks.slice(0, 12);
       const focusedRem =
@@ -1260,8 +1389,8 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
       ctx.fillStyle = "#ffffff";
       ctx.font = "500 31px Geist, sans-serif";
       wrapTextLines(ctx, quip, 124, roastY + 112, W - 248, 44, 4);
-    } else if (activeIdx === 8) {
-      // SLIDE 8: PERSONA FINALE POSTER — Exact Screen Card Layout (Badge + Title + Avatar Top-Right + Frosted Summary Card)
+    } else if (activeIdx === 9) {
+      // SLIDE 9: PERSONA FINALE POSTER — Exact Screen Card Layout (Badge + Title + Avatar Top-Right + Frosted Summary Card)
       ctx.fillStyle = "rgba(255,255,255,0.62)";
       drawFittedText(copy.archetypeBadge.toUpperCase(), 84, 240, W - 320, 24, 17, "600 'JetBrains Mono', monospace");
 

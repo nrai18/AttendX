@@ -10,7 +10,7 @@ export class DataController {
     try {
       const zipBuffer = await DataService.exportData(req.user!.userId);
 
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split("T")[0];
       const filename = `AttendX_Semester_Export_${dateStr}.zip`;
 
       res.setHeader(
