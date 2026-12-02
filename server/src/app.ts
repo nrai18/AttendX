@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser";
 import "express-async-errors";
 import rateLimit from "express-rate-limit";
 import path from "path";
+import { idempotencyMiddleware } from "./middlewares/idempotency.middleware";
 
 import authRoutes from "./routes/auth.routes";
 import userRoutes from "./routes/user.routes";
@@ -45,7 +46,7 @@ app.use(
   cors({
     origin: true,
     credentials: true,
-    exposedHeaders: ["X-TTS-Provider"],
+    exposedHeaders: ["X-TTS-Provider", "X-Idempotency-Replayed"],
   })
 );
 app.use(MemoryMonitor.middleware());
@@ -76,6 +77,7 @@ app.use("/api", (req, res, next) => {
   res.setHeader("Expires", "0");
   next();
 });
+app.use("/api", idempotencyMiddleware);
 
 // Registered Routes
 app.use("/api/auth", authRoutes);

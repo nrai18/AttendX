@@ -40,10 +40,11 @@ export const useBackgroundSync = () => {
 
           if (activeSemester) {
             const activeSubjects = allSubjects.filter((s: any) => s.semesterId === activeSemester.id);
-            // 2. Fetch timetable (Active + Archived)
-            const [ttRes, archivedRes] = await Promise.all([
+            // 2. Fetch timetable (Active + Archived) and semester events
+            const [ttRes, archivedRes, eventsRes] = await Promise.all([
               api.get(`/timetable/${activeSemester.id}`),
               api.get(`/timetable/semester/${activeSemester.id}/archived`),
+              api.get(`/events?semesterId=${activeSemester.id}`).catch(() => ({ data: null })),
             ]);
 
             if (useCacheStore.getState().mutationVersion === syncStartVersion) {
@@ -53,6 +54,12 @@ export const useBackgroundSync = () => {
                 slots: ttRes.data,
                 archivedSlots: archivedRes.data,
               });
+              if (Array.isArray(eventsRes?.data)) {
+                useCacheStore.getState().setCache("semester", {
+                  activeSemester,
+                  events: eventsRes.data,
+                });
+              }
             }
           }
 
@@ -73,6 +80,14 @@ export const useBackgroundSync = () => {
               });
             }
             useCacheStore.getState().setCache("subject_logs", newLogsCache);
+            const rawAll = Array.isArray(logsRes.data?.logs)
+              ? logsRes.data.logs
+              : Array.isArray(logsRes.data)
+                ? logsRes.data
+                : [];
+            if (rawAll.length > 0) {
+              useCacheStore.getState().setCache("all_logs", rawAll);
+            }
           }
 
           // 4. Fetch Calendar for ALL months in active semester (or fallback to current/prev)

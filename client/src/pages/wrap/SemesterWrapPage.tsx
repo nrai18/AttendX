@@ -165,8 +165,16 @@ export const SemesterWrapPage: React.FC = () => {
               ? {
                   ...rawRemoteSnap.calendarPatterns,
                   bestGreenStreak: localSnap.calendarPatterns.bestGreenStreak,
+                  dayTones:
+                    rawRemoteSnap.calendarPatterns?.dayTones ||
+                    localSnap.calendarPatterns?.dayTones,
                 }
-              : rawRemoteSnap.calendarPatterns,
+              : {
+                  ...rawRemoteSnap.calendarPatterns,
+                  dayTones:
+                    rawRemoteSnap.calendarPatterns?.dayTones ||
+                    localSnap?.calendarPatterns?.dayTones,
+                },
         };
         const fallbackCopy: WrapCopyPayload = normalizeWrapCopy(freshSnap, res.data.localCopy);
         if (snapshotSigRef.current !== freshSnap.signature) {
@@ -200,6 +208,32 @@ export const SemesterWrapPage: React.FC = () => {
       }
     };
     loadWrap();
+    // Ensure raw attendance logs are hydrated when opening /wrap from anywhere in the app
+    const cacheNow = useCacheStore.getState();
+    const hasAllLogs =
+      (Array.isArray(cacheNow.all_logs) && cacheNow.all_logs.length > 0) ||
+      (Array.isArray((cacheNow.all_logs as any)?.logs) && (cacheNow.all_logs as any).logs.length > 0) ||
+      (Array.isArray(cacheNow.subject_logs?.["all"]?.logs) && cacheNow.subject_logs["all"].logs.length > 0);
+    if (!hasAllLogs && (typeof navigator === "undefined" || navigator.onLine)) {
+      api
+        .get("/attendance/logs", { silent: true, skipToast: true, timeout: 8000 } as any)
+        .then((logsRes) => {
+          if (!active || !logsRes?.data) return;
+          const raw = Array.isArray(logsRes.data?.logs)
+            ? logsRes.data.logs
+            : Array.isArray(logsRes.data)
+              ? logsRes.data
+              : [];
+          if (raw.length > 0) {
+            const st = useCacheStore.getState();
+            useCacheStore.setState({
+              all_logs: raw,
+              mutationVersion: (st.mutationVersion || 0) + 1,
+            });
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
@@ -995,7 +1029,7 @@ export const SemesterWrapPage: React.FC = () => {
                     animate="center"
                     exit="exit"
                     transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex-1 flex flex-col justify-between overflow-y-auto no-scrollbar py-2 z-10"
+                    className="flex-1 flex flex-col justify-between overflow-y-auto overflow-x-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden py-2 z-10"
                   >
                   {/* SLIDE 0: INTRO COLLAGE (5 Synchronized Floating Collage Cards) */}
                   {currentSlide === 0 && (() => {
@@ -1023,21 +1057,21 @@ export const SemesterWrapPage: React.FC = () => {
                           </motion.p>
                         </div>
 
-                        <div className="relative h-[340px] my-2 flex items-center justify-center">
+                        {/* BitChord-style 4-digit Year Slam ("2026") clearly visible above hero */}
+                        <YearSlamHero
+                          year={new Date(snapshot.semester.startDate || Date.now()).getFullYear()}
+                          startDelay={0.18}
+                          className="text-[44px] sm:text-[54px] font-black tracking-tight text-white/90 leading-none pt-1"
+                        />
+
+                        <div className="relative h-[285px] my-1 flex items-center justify-center">
                           <OrbitRings
                             color="#b7f357"
-                            size={290}
+                            size={275}
                             paused={isPaused}
                             className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-0"
                           />
                           <ConfettiBurst delayMs={520} paused={isPaused} />
-
-                          {/* BitChord-style 4-digit Year Slam ("2026") behind/above hero */}
-                          <YearSlamHero
-                            year={new Date(snapshot.semester.startDate || Date.now()).getFullYear()}
-                            startDelay={0.18}
-                            className="absolute -top-2 inset-x-0 text-[54px] font-black opacity-25 z-0"
-                          />
 
                           {/* Center Avatar + Percentage Tile */}
                           <motion.div
@@ -1453,7 +1487,7 @@ export const SemesterWrapPage: React.FC = () => {
 
                         <div
                           data-interactive={restSubs.length > 7 ? "true" : undefined}
-                          className={`${isDense ? "space-y-1" : "space-y-2"} flex-1 overflow-y-auto no-scrollbar pr-1 min-h-0`}
+                          className={`${isDense ? "space-y-1" : "space-y-2"} flex-1 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden pr-1 min-h-0`}
                         >
                           {restSubs.map((s, idx) => (
                             <motion.div
@@ -1887,6 +1921,9 @@ export const SemesterWrapPage: React.FC = () => {
                             commencementDate={resolvedCommencement}
                             lastTeachingDate={snapshot.semester.lastTeachingDate || snapshot.semester.cutoffIso}
                             peakDate={snapshot.calendarPatterns.bestGreenStreak.endDate || snapshot.calendarPatterns.bestGreenStreak.startDate}
+                            peakStartDate={snapshot.calendarPatterns.bestGreenStreak.startDate}
+                            peakEndDate={snapshot.calendarPatterns.bestGreenStreak.endDate}
+                            dayTones={snapshot.calendarPatterns.dayTones}
                             months={snapshot.months}
                             bestStreakLen={streakLen}
                           />
@@ -2037,7 +2074,7 @@ export const SemesterWrapPage: React.FC = () => {
                           {displayRemarks.length > 0 ? (
                             <div
                               data-interactive={displayRemarks.length > 5 ? "true" : undefined}
-                              className="space-y-1.5 max-h-[260px] sm:max-h-[310px] overflow-y-auto no-scrollbar pr-1"
+                              className="space-y-1.5 max-h-[260px] sm:max-h-[310px] overflow-y-auto overflow-x-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden pr-1"
                             >
                               {displayRemarks.map((r, i) => {
                                 const isActive = i === activeRemarkIdx;

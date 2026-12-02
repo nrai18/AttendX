@@ -1134,6 +1134,9 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
         commencementDate: snapshot.semester.commencementDate,
         lastTeachingDate: snapshot.semester.lastTeachingDate || snapshot.semester.cutoffIso,
         peakDate: snapshot.calendarPatterns.bestGreenStreak.endDate || snapshot.calendarPatterns.bestGreenStreak.startDate,
+        peakStartDate: snapshot.calendarPatterns.bestGreenStreak.startDate,
+        peakEndDate: snapshot.calendarPatterns.bestGreenStreak.endDate,
+        dayTones: snapshot.calendarPatterns.dayTones,
         months: snapshot.months,
       });
       const COLS = 31;
@@ -1152,10 +1155,22 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
         for (let cIdx = 0; cIdx < COLS; cIdx++) {
           const tone = row.cells[cIdx];
           if (tone === "out") continue;
+          const cx = startX + cIdx * (cellSize + cellGap);
+          if (tone === "peak") {
+            const g = ctx.createLinearGradient(cx, cy, cx + cellSize, cy + cellSize);
+            g.addColorStop(0, "#fde047");
+            g.addColorStop(0.5, "#fef08a");
+            g.addColorStop(1, "#bef264");
+            ctx.fillStyle = g;
+            drawRoundRect(ctx, cx, cy, cellSize, cellSize, 5);
+            ctx.fill();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            continue;
+          }
           ctx.fillStyle =
-            tone === "peak"
-              ? "#ffffff"
-              : tone === "boundary"
+            tone === "boundary"
               ? "#38bdf8"
               : tone === "green"
               ? "#6ee755"
@@ -1165,31 +1180,44 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
               ? "#fb7185"
               : tone === "yellow"
               ? "#fbbf24"
-              : "rgba(255,255,255,0.09)";
-          drawRoundRect(ctx, startX + cIdx * (cellSize + cellGap), cy, cellSize, cellSize, 5);
+              : tone === "future"
+              ? "rgba(255,255,255,0.04)"
+              : "rgba(255,255,255,0.9)";
+          drawRoundRect(ctx, cx, cy, cellSize, cellSize, 5);
           ctx.fill();
+          if (row.peakRangeMask?.[cIdx]) {
+            ctx.strokeStyle = "#fde047";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
         }
       });
 
-      // Heatmap Legend inside card bottom (y = 1206)
+      // Heatmap Legend inside card bottom (y = 1204)
       const legendItems = [
         { label: "100%", color: "#6ee755" },
         { label: "Mixed", color: "#c084fc" },
         { label: "Missed", color: "#fb7185" },
         { label: "Off", color: "#fbbf24" },
+        { label: "Unmarked", color: "rgba(255,255,255,0.9)" },
         { label: "Start/End", color: "#38bdf8" },
-        { label: "Peak", color: "#ffffff" },
+        { label: "Peak", color: "#fde047", isPeak: true },
       ];
       const legendY = 1204;
       const legendSpan = (W - 264) / legendItems.length;
-      ctx.font = "700 20px 'JetBrains Mono', monospace";
+      ctx.font = "700 18px 'JetBrains Mono', monospace";
       legendItems.forEach((item, idx) => {
         const lx = 132 + idx * legendSpan;
         ctx.fillStyle = item.color;
-        drawRoundRect(ctx, lx, legendY, 18, 18, 4);
+        drawRoundRect(ctx, lx, legendY, 16, 16, 4);
         ctx.fill();
+        if (item.isPeak) {
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
         ctx.fillStyle = "rgba(255,255,255,0.72)";
-        ctx.fillText(item.label, lx + 26, legendY + 16);
+        ctx.fillText(item.label, lx + 22, legendY + 14);
       });
 
       ctx.fillStyle = "#ffffff";

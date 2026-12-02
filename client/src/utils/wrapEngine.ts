@@ -76,6 +76,7 @@ export interface WrapSnapshot {
     bestMixedPurpleStreak: { length: number; startDate: string | null; endDate: string | null };
     fullCancelledDaysCount: number;
     sampleCancelledDates: string[];
+    dayTones?: Record<string, "green" | "purple" | "red" | "yellow">;
   };
   subjectsRanked: Array<{
     rank: number;
@@ -550,12 +551,22 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
   const mixedPurpleDates: string[] = [];
   const fullCancelledDates: string[] = [];
   const greenBreakerDates: string[] = [];
+  const dayTones: Record<string, "green" | "purple" | "red" | "yellow"> = {};
   for (const iso of [...dayBucket.keys()].sort()) {
     const b = dayBucket.get(iso)!;
     const c = b.present + b.absent;
-    if (c > 0 && b.absent === 0) greenDates.push(iso);
-    else if (b.present > 0 && b.absent > 0) mixedPurpleDates.push(iso);
-    else if (c === 0 && b.off > 0) fullCancelledDates.push(iso);
+    if (c > 0 && b.absent === 0) {
+      greenDates.push(iso);
+      dayTones[iso] = "green";
+    } else if (b.present > 0 && b.absent > 0) {
+      mixedPurpleDates.push(iso);
+      dayTones[iso] = "purple";
+    } else if (b.absent > 0 && b.present === 0) {
+      dayTones[iso] = "red";
+    } else if (c === 0 && b.off > 0) {
+      fullCancelledDates.push(iso);
+      dayTones[iso] = "yellow";
+    }
     if (b.absent > 0) greenBreakerDates.push(iso);
   }
 
@@ -808,6 +819,7 @@ export function buildOfflineWrapSnapshot(): WrapSnapshot | null {
       bestMixedPurpleStreak: computeStreakLocal(mixedPurpleDates),
       fullCancelledDaysCount: fullCancelledDates.length,
       sampleCancelledDates: fullCancelledDates.slice(-5),
+      dayTones,
     },
     subjectsRanked,
     months,

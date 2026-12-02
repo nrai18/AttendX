@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useCacheStore } from "../../stores/cacheStore";
+import { useAttendanceStore } from "../../stores/attendanceStore";
+import { formatLocalDate, parseLocalDate } from "../../services/NotificationService";
 
 const EASE_OUT_CUBIC: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const DEFAULT_CONFETTI_COLORS = ["#b7f357", "#34d399", "#fbbf24", "#f472b6", "#ffffff"];
@@ -434,12 +436,13 @@ export const SparkleCluster: React.FC<{
   );
 };
 
-export type HeatmapCellTone = "green" | "purple" | "red" | "yellow" | "peak" | "boundary" | "empty" | "out";
+export type HeatmapCellTone = "green" | "purple" | "red" | "yellow" | "peak" | "boundary" | "empty" | "future" | "out";
 
 export interface HeatmapRow {
   letter: string;
   monthKey: string;
   cells: HeatmapCellTone[];
+  peakRangeMask: boolean[];
 }
 
 export function buildSemesterHeatmapRows(params: {
@@ -448,10 +451,15 @@ export function buildSemesterHeatmapRows(params: {
   commencementDate?: string | null;
   lastTeachingDate?: string | null;
   peakDate?: string | null;
+  peakStartDate?: string | null;
+  peakEndDate?: string | null;
+  dayTones?: Record<string, "green" | "purple" | "red" | "yellow">;
   months?: Array<{ monthIso?: string; label: string; pct: number }>;
 }): HeatmapRow[] {
   const cacheState = useCacheStore.getState();
   const calendarCache = cacheState.calendar || {};
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const subjectLogsMap = cacheState.subject_logs || {};
   const todayCache = cacheState.today || {};
 
@@ -473,29 +481,60 @@ export function buildSemesterHeatmapRows(params: {
     dayTallies.set(dateKey, cur);
   };
 
+  const toIsoKey = (raw: any): string => {
+    if (!raw) return "";
+    const s = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const d = parseLocalDate(raw);
+    return Number.isNaN(d.getTime()) ? s.slice(0, 10) : formatLocalDate(d);
+  };
+
   for (const entry of Object.values(subjectLogsMap) as any[]) {
     const logs = Array.isArray(entry?.logs) ? entry.logs : [];
-    for (const log of logs) {
-      const dateKey = String(log?.date || "").slice(0, 10);
-      const uid = String(log?.id || `${dateKey}_${log?.subjectId}_${log?.timetableSlotId || ""}`);
+    logs.forEach((log: any, idx: number) => {
+      const dateKey = toIsoKey(log?.date);
+      const uid = String(log?.id || `${dateKey}_${log?.subjectId || log?.subject || ""}_${log?.timetableSlotId || log?.time || idx}`);
       recordLog(dateKey, String(log?.status || ""), uid);
-    }
+    });
   }
-  for (const [dateKey, dayEntry] of Object.entries(todayCache) as Array<[string, any]>) {
+  for (const [rawDateKey, dayEntry] of Object.entries(todayCache) as Array<[string, any]>) {
+    const dateKey = toIsoKey(rawDateKey);
     const agenda = Array.isArray(dayEntry?.agenda) ? dayEntry.agenda : [];
-    for (const item of agenda) {
-      if (!item?.status) continue;
-      const uid = String(item?.id || `${dateKey}_${item?.subjectId}_${item?.timetableSlotId || ""}`);
-      recordLog(String(dateKey).slice(0, 10), String(item.status), uid);
+    agenda.forEach((item: any, idx: number) => {
+      if (!item?.status) return;
+      const uid = String(item?.id || `${dateKey}_${item?.subjectId || item?.subjectName || ""}_${item?.timetableSlotId || item?.startTime || idx}`);
+      recordLog(dateKey, String(item.status), uid);
+    });
+  }
+  // Read both cache.all_logs and attendanceStore.historyLogs (never short-circuiting on empty [])
+  const cachedAllLogs: any[] = Array.isArray(cacheState.all_logs)
+    ? cacheState.all_logs
+    : Array.isArray((cacheState.all_logs as any)?.logs)
+      ? (cacheState.all_logs as any).logs
+      : [];
+  const storeHistoryLogs: any[] = Array.isArray(useAttendanceStore.getState().historyLogs)
+    ? useAttendanceStore.getState().historyLogs
+    : [];
+  const combinedLogs = cachedAllLogs.length > 0 ? cachedAllLogs : storeHistoryLogs;
+  combinedLogs.forEach((log: any, idx: number) => {
+    const dateKey = toIsoKey(log?.date || log?.logDate);
+    if (!dateKey) return;
+    const uid = String(log?.id || `${dateKey}_${log?.subjectId || log?.subject || ""}_${log?.timetableSlotId || log?.time || idx}`);
+    recordLog(dateKey, String(log?.status || ""), uid);
+  });
+
+  // 2. Also incorporate cached calendar day statuses & authoritative snapshot dayTones
+  const cacheDayTone = new Map<string, HeatmapCellTone>();
+  if (params.dayTones && typeof params.dayTones === "object") {
+    for (const [k, tone] of Object.entries(params.dayTones)) {
+      const dateKey = toIsoKey(k);
+      if (dateKey && tone) cacheDayTone.set(dateKey, tone);
     }
   }
-
-  // 2. Also incorporate cached calendar day statuses (fills any dates not in recent logs)
-  const cacheDayTone = new Map<string, HeatmapCellTone>();
   for (const calEntry of Object.values(calendarCache) as any[]) {
     const days = Array.isArray(calEntry?.days) ? calEntry.days : [];
     for (const d of days) {
-      const dateKey = String(d?.date || "").slice(0, 10);
+      const dateKey = toIsoKey(d?.date);
       if (!dateKey) continue;
       const st = String(d?.status || "").toLowerCase();
       if (st === "mixed" || st === "partial") cacheDayTone.set(dateKey, "purple");
@@ -556,18 +595,35 @@ export function buildSemesterHeatmapRows(params: {
     ? String(params.lastTeachingDate).slice(0, 10)
     : endRaw;
 
+  const peakStartKey = params.peakStartDate
+    ? String(params.peakStartDate).slice(0, 10)
+    : peakDateKey;
+  const peakEndKey = params.peakEndDate
+    ? String(params.peakEndDate).slice(0, 10)
+    : peakDateKey;
+
   return monthIsos.map(({ monthIso, letter }) => {
     const [y, m] = monthIso.split("-").map(Number);
     const daysInMonth = new Date(y, m, 0).getDate();
     const cells: HeatmapCellTone[] = [];
+    const peakRangeMask: boolean[] = [];
 
     for (let day = 1; day <= 31; day++) {
       if (day > daysInMonth) {
         cells.push("out");
+        peakRangeMask.push(false);
         continue;
       }
       const dateKey = `${monthIso}-${String(day).padStart(2, "0")}`;
-      if (peakDateKey && dateKey === peakDateKey) {
+      const inPeakSpan = Boolean(
+        peakStartKey &&
+          peakEndKey &&
+          dateKey >= peakStartKey &&
+          dateKey <= peakEndKey,
+      );
+      peakRangeMask.push(inPeakSpan);
+      // Keep the day's own inner color even inside the peak span unless it has no tally/cache tone
+      if (peakDateKey && dateKey === peakDateKey && !dayTallies.has(dateKey) && !cacheDayTone.has(dateKey)) {
         cells.push("peak");
         continue;
       }
@@ -605,19 +661,21 @@ export function buildSemesterHeatmapRows(params: {
       const isAfterLtd = Boolean(ltdKey && dateKey > ltdKey);
       if (isWeekend || isBeforeCommencement || isAfterLtd) {
         cells.push("yellow");
+      } else if (dateKey > todayIso) {
+        cells.push("future");
       } else {
         cells.push("empty");
       }
     }
 
-    return { letter, monthKey: monthIso, cells };
+    return { letter, monthKey: monthIso, cells, peakRangeMask };
   });
 }
 
 /**
  * BitChord BusiestDay-style month-by-day contribution heatmap grid.
  * Renders every semester month (31 day columns) with real green, purple, red,
- * yellow, boundary, and glowing white peak cells.
+ * yellow, boundary, white unmarked, and eye-opening blinking peak-week cells.
  */
 export const SemesterHeatmapGrid: React.FC<{
   startDate?: string | null;
@@ -625,9 +683,32 @@ export const SemesterHeatmapGrid: React.FC<{
   commencementDate?: string | null;
   lastTeachingDate?: string | null;
   peakDate?: string | null;
+  peakStartDate?: string | null;
+  peakEndDate?: string | null;
+  dayTones?: Record<string, "green" | "purple" | "red" | "yellow">;
   months?: Array<{ monthIso?: string; label: string; pct: number }>;
   bestStreakLen: number;
-}> = ({ startDate, endDate, commencementDate, lastTeachingDate, peakDate, months, bestStreakLen }) => {
+}> = ({
+  startDate,
+  endDate,
+  commencementDate,
+  lastTeachingDate,
+  peakDate,
+  peakStartDate,
+  peakEndDate,
+  dayTones,
+  months,
+  bestStreakLen,
+}) => {
+  const mutationVersion = useCacheStore((s) => s.mutationVersion);
+  const allLogsLen = useCacheStore((s) =>
+    Array.isArray(s.all_logs)
+      ? s.all_logs.length
+      : Array.isArray((s.all_logs as any)?.logs)
+        ? (s.all_logs as any).logs.length
+        : 0,
+  );
+  const historyLogsLen = useAttendanceStore((s) => (Array.isArray(s.historyLogs) ? s.historyLogs.length : 0));
   const rows = useMemo(
     () =>
       buildSemesterHeatmapRows({
@@ -636,19 +717,57 @@ export const SemesterHeatmapGrid: React.FC<{
         commencementDate,
         lastTeachingDate,
         peakDate,
+        peakStartDate,
+        peakEndDate,
+        dayTones,
         months,
       }),
-    [startDate, endDate, commencementDate, lastTeachingDate, peakDate, months],
+    [
+      startDate,
+      endDate,
+      commencementDate,
+      lastTeachingDate,
+      peakDate,
+      peakStartDate,
+      peakEndDate,
+      dayTones,
+      months,
+      mutationVersion,
+      allLogsLen,
+      historyLogsLen,
+    ],
   );
 
   return (
     <div className="rounded-2xl bg-black/35 border border-white/12 p-3 space-y-2 overflow-hidden">
+      <style>{`
+        @keyframes peakWeekEyeOpen {
+          0% { transform: scaleY(0.12) scaleX(0.92); opacity: 0.35; }
+          60% { transform: scaleY(1.12) scaleX(1.04); opacity: 1; }
+          100% { transform: scaleY(1) scaleX(1); opacity: 1; }
+        }
+        @keyframes peakWeekBlink {
+          0%, 100% {
+            box-shadow: 0 0 0 1.5px #fde047, 0 0 9px rgba(253, 224, 71, 0.95);
+          }
+          50% {
+            box-shadow: 0 0 0 1.5px rgba(253, 224, 71, 0.25), 0 0 2px rgba(253, 224, 71, 0.2);
+          }
+        }
+        .peak-week-cell {
+          position: relative;
+          z-index: 2;
+          animation:
+            peakWeekEyeOpen 0.45s cubic-bezier(0.22, 1, 0.36, 1) both,
+            peakWeekBlink 1.35s ease-in-out 0.45s infinite;
+        }
+      `}</style>
       <div className="flex items-center justify-between text-[10px] font-mono uppercase text-emerald-200/80">
         <span>SEMESTER PULSE GRID</span>
         <span className="text-white/75">Peak streak: {bestStreakLen}d</span>
       </div>
       <div className="space-y-1">
-        {rows.map((row, rIdx) => (
+        {rows.map((row) => (
           <div key={row.monthKey} className="flex items-center gap-1.5">
             <span className="w-3 text-[9px] font-mono font-bold text-white/55 shrink-0">
               {row.letter}
@@ -657,35 +776,35 @@ export const SemesterHeatmapGrid: React.FC<{
               className="grid gap-[2px] flex-1"
               style={{ gridTemplateColumns: "repeat(31, minmax(0, 1fr))" }}
             >
-              {row.cells.map((tone, cIdx) => (
-                <motion.span
-                  key={cIdx}
-                  initial={tone === "out" ? false : { opacity: 0, scale: 0.4 }}
-                  animate={tone === "out" ? { opacity: 0 } : { opacity: 1, scale: 1 }}
-                  transition={{
-                    duration: 0.22,
-                    delay: 0.1 + rIdx * 0.04 + cIdx * 0.008,
-                    ease: EASE_OUT_CUBIC,
-                  }}
-                  className={`aspect-square rounded-[2px] block ${
-                    tone === "out"
-                      ? "opacity-0"
-                      : tone === "peak"
-                      ? "bg-white shadow-[0_0_8px_rgba(255,255,255,0.95)]"
-                      : tone === "boundary"
-                      ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.85)]"
-                      : tone === "green"
-                      ? "bg-[#6ee755]"
-                      : tone === "purple"
-                      ? "bg-[#c084fc]"
-                      : tone === "red"
-                      ? "bg-[#fb7185]"
-                      : tone === "yellow"
-                      ? "bg-[#fbbf24]"
-                      : "bg-white/[0.08]"
-                  }`}
-                />
-              ))}
+              {row.cells.map((tone, cIdx) => {
+                const isPeakWeekCell = row.peakRangeMask?.[cIdx] && tone !== "out";
+                return (
+                  <span
+                    key={cIdx}
+                    className={`aspect-square rounded-[2px] block transition-colors duration-200 ${
+                      isPeakWeekCell ? "peak-week-cell" : ""
+                    } ${
+                      tone === "out"
+                        ? "opacity-0"
+                        : tone === "peak"
+                        ? "bg-gradient-to-br from-yellow-300 via-amber-200 to-lime-300"
+                        : tone === "boundary"
+                        ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.85)]"
+                        : tone === "green"
+                        ? "bg-[#6ee755]"
+                        : tone === "purple"
+                        ? "bg-[#c084fc]"
+                        : tone === "red"
+                        ? "bg-[#fb7185]"
+                        : tone === "yellow"
+                        ? "bg-[#fbbf24]"
+                        : tone === "future"
+                        ? "bg-white/[0.04]"
+                        : "bg-white/90"
+                    }`}
+                  />
+                );
+              })}
             </div>
           </div>
         ))}
@@ -695,8 +814,9 @@ export const SemesterHeatmapGrid: React.FC<{
         <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-[#c084fc]" /> Mixed</span>
         <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-[#fb7185]" /> Missed</span>
         <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-[#fbbf24]" /> Off</span>
+        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-white/90" /> Unmarked</span>
         <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-sky-400" /> Start/End</span>
-        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-white shadow-[0_0_4px_#fff]" /> Peak</span>
+        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-gradient-to-br from-yellow-300 via-amber-200 to-lime-300 ring-1 ring-white/80 shadow-[0_0_4px_#fde047]" /> Peak</span>
       </div>
     </div>
   );
@@ -730,7 +850,7 @@ export const ReplayYearPill: React.FC<{
       type="button"
       onClick={onClick}
       whileTap={{ scale: 0.94 }}
-      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#b7f357] text-[#111509] font-black text-[10px] tracking-tight shadow-sm overflow-hidden cursor-pointer shrink-0 select-none ${className}`}
+      className={`inline-flex items-center gap-1 h-6 sm:h-7 px-2 sm:px-2.5 rounded-full bg-[#b7f357] text-[#111509] font-black text-[9.5px] sm:text-[10px] tracking-tight shadow-sm overflow-hidden cursor-pointer shrink-0 select-none ${className}`}
       title="Open Semester Replay"
       aria-label="Open Semester Replay"
     >

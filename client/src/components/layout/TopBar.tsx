@@ -169,7 +169,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {/* Right Side Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* BitChord-style TopBar Split-Flap Replay Pill (semester ending only) */}
           {showReplayPill && (
             <ReplayYearPill
@@ -185,7 +185,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Attendance Percentage Badge */}
           {hasActiveSemester && (
             <div
-              className={`flex items-center gap-1.5 border rounded-xl px-3 py-1.5 text-xs font-mono font-semibold ${badgeBg}`}
+              className={`flex items-center gap-1.5 border rounded-xl px-2 sm:px-3 py-1 sm:py-1.5 text-xs font-mono font-semibold ${badgeBg}`}
             >
               {attLoading && totalClasses === 0 && subjects.length === 0 ? (
                 <span className={`font-bold animate-pulse ${mutedTextColor}`}>
@@ -199,24 +199,24 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </span>
               )}
               <span
-                className={
+                className={`hidden sm:inline ${
                   isWrapOrWhatsNew
                     ? "text-white/25"
                     : isReports || isPredictive
                       ? "text-[#74313A]/20 dark:text-[#EED3CF]/20"
                       : "text-muted-foreground/40"
-                }
+                }`}
               >
                 |
               </span>
               <span
-                className={
+                className={`hidden sm:inline ${
                   isWrapOrWhatsNew
                     ? "text-white/55"
                     : isReports || isPredictive
                       ? "text-[#74313A]/50 dark:text-[#EED3CF]/50"
                       : "text-muted-foreground"
-                }
+                }`}
               >
                 {targetPercentage}%
               </span>

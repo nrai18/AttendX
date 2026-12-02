@@ -102,12 +102,20 @@ export const useCacheStore = create<CacheState>()(
             : state.frequencyMemory,
         })),
       mutationVersion: 0,
-      setCache: (key, data) => set((state) => ({ ...state, [key]: data })),
+      setCache: (key, data) =>
+        set((state) => ({
+          ...state,
+          [key]: data,
+          mutationVersion:
+            data && ['all_logs', 'subject_logs', 'today', 'calendar'].includes(key)
+              ? (state.mutationVersion || 0) + 1
+              : state.mutationVersion,
+        })),
       invalidateForMutation: (url, method, responseData) => {
         const m = (method || '').toLowerCase();
         if (!['post', 'put', 'patch', 'delete'].includes(m) || !url) return;
 
-        // Ignore non-academic or preview-only requests
+        // Ignore non-academic, telemetry, or read-only AI/preview requests
         if (
           url.includes('/auth/') ||
           url.includes('/ai/tts') ||
@@ -115,8 +123,11 @@ export const useCacheStore = create<CacheState>()(
           url.includes('/feedback') ||
           url.includes('/documents') ||
           url.includes('/users/onboarding-status') ||
+          url.includes('/users/fcm-token') ||
+          url.includes('/users/push-token') ||
           url.includes('/transfer/') ||
           url.includes('/semesters/notify-transition') ||
+          url.includes('/semesters/wrap') ||
           url.includes('/events/import-rag/cache')
         ) {
           return;
@@ -292,6 +303,15 @@ export const useCacheStore = create<CacheState>()(
             : { Weekly: 'Sun', Monthly: '1' },
           mutationVersion: (state.mutationVersion || 0) + 1,
         }));
+        if (!preservePreferences && typeof window !== 'undefined' && window.localStorage) {
+          try {
+            Object.keys(window.localStorage).forEach((k) => {
+              if (k.startsWith('attendx_wrap_v')) {
+                window.localStorage.removeItem(k);
+              }
+            });
+          } catch {}
+        }
         onClearListeners.forEach((cb) => {
           try {
             cb();

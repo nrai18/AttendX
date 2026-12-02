@@ -9,8 +9,10 @@ import { UpdateStorage } from "../services/updater/updateStorage";
 import { nativeUpdater } from "../services/updater/nativeUpdater";
 import { verifyNativeUpdaterEligibility } from "../services/updater/deviceUpdateGate";
 import { App as CapacitorApp } from "@capacitor/app";
+import { useAuthStore, isUserAuthenticated } from "../stores/authStore";
 
 export function useNativeUpdates() {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const [updateInfo, setUpdateInfo] = useState<NativeUpdateInfo | null>(null);
   const [phase, setPhase] = useState<UpdatePhase>("idle");
   const [progress, setProgress] = useState<DownloadProgressInfo | null>(null);
@@ -20,7 +22,7 @@ export function useNativeUpdates() {
   const [hasCheckedInitial, setHasCheckedInitial] = useState(() => !nativeUpdater.isAvailable());
 
   const checkUpdates = useCallback(async (manual = false) => {
-    if (!nativeUpdater.isAvailable()) {
+    if (!nativeUpdater.isAvailable() || !isUserAuthenticated()) {
       setPhase("idle");
       setUpdateInfo(null);
       setIsSheetOpen(false);
@@ -61,8 +63,14 @@ export function useNativeUpdates() {
   }, []);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setPhase("idle");
+      setUpdateInfo(null);
+      setIsSheetOpen(false);
+      return;
+    }
     checkUpdates(false);
-  }, [checkUpdates]);
+  }, [checkUpdates, isAuthenticated]);
 
   // Recover from "installing" state and check for updates on foreground resume (respects 10m GitHub cache + 24h snooze)
   useEffect(() => {
@@ -74,7 +82,9 @@ export function useNativeUpdates() {
           setPhase((prev) => (prev === "installing" ? "verified" : prev));
           return;
         }
-        checkUpdates(false);
+        if (isUserAuthenticated()) {
+          checkUpdates(false);
+        }
       }
     });
     return () => {

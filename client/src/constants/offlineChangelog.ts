@@ -2,6 +2,37 @@ import { Release } from "../components/settings/ChangelogModal";
 
 export const OFFLINE_CHANGELOG: Release[] = [
   {
+    version: "4.5.1",
+    date: "Nov 30, 2026",
+    sections: [
+      {
+        title: "Timetable Sync, Offline Integrity & Precision Hardening",
+        items: [
+          {
+            icon: "📅",
+            text: "Archived Timetable & Calendar UTC Sync: Eliminated +5:30 IST date boundary shifts across Calendar, Today, and Semester Replay so archived timetables never bleed into active schedule dates.",
+          },
+          {
+            icon: "🔐",
+            text: "Auth Epoch & Session Hardening: Prevented stale in-flight 401 refresh failures from logging out fresh Google sessions and synced Linked Devices app version tags after upgrades.",
+          },
+          {
+            icon: "🔔",
+            text: "Multi-Day Event Day X/Y & Vacation Quiet Mode: Consolidated multi-day exam/fest alerts into clean Day X/Y notifications and suppressed routine class reminders during vacations and post-teaching windows.",
+          },
+          {
+            icon: "📊",
+            text: "Precision Runway & Forecast Math: Replaced floating-point target formulas with exact integer-scaled math across Subjects, Reports, Forecast, and Android Widgets, and fixed Android WebView scroll locking on Replay & Copilot overlays.",
+          },
+          {
+            icon: "🛡️",
+            text: "Offline Queue, Server Idempotency & HUD-Only Sync: Added cross-tab distributed flush locking, X-Idempotency-Key server deduplication, duplicate timetable slot guards, Peer Sync offline checks, and HUD-only sync notifications.",
+          },
+        ],
+      },
+    ],
+  },
+  {
     version: "4.5.0",
     date: "Nov 25, 2026",
     sections: [

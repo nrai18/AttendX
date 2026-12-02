@@ -533,64 +533,24 @@ export const LandingPage: React.FC = () => {
             <AppDownloadBanner
               downloadUrl={appDownloadUrl}
               version={dynamicVersion}
-              onWebClick={() => setIsDownloadModalOpen(false)}
+              onWebClick={() => {
+                setIsDownloadModalOpen(false);
+                navigate(isAuthenticated ? "/today" : "/login");
+              }}
             />
 
-            {/* ACTION & SPECS CONTROLS */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
-              {/* DIRECT DOWNLOAD BUTTON */}
+            {/* ACTION CONTROL: DIRECT DOWNLOAD */}
+            <div className="pt-1">
               <a
                 href={appDownloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 download="AttendX.apk"
-                className="w-full sm:w-auto sm:flex-1 h-12 min-h-[48px] py-3.5 bg-[#80ED99] hover:bg-[#6ee7b7] text-black font-black uppercase tracking-wider text-xs sm:text-sm flex items-center justify-center gap-2.5 rounded-xl transition-colors cursor-pointer shadow-sm shrink-0"
+                className="w-full h-12 min-h-[48px] py-3.5 bg-[#80ED99] hover:bg-[#6ee7b7] text-black font-black uppercase tracking-wider text-xs sm:text-sm flex items-center justify-center gap-2.5 rounded-xl transition-colors cursor-pointer shadow-sm"
               >
                 <Download className="w-4 h-4" />
                 <span>DOWNLOAD APK ({dynamicVersion})</span>
               </a>
-
-              {/* COPY LINK BAR */}
-              <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-                <input 
-                  type="text" 
-                  readOnly 
-                  value={appDownloadUrl}
-                  className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 px-3 py-2.5 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 rounded-xl truncate flex-1 sm:w-56 min-w-0 select-all focus:outline-none"
-                />
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(appDownloadUrl);
-                    setCopiedLink(true);
-                    setTimeout(() => setCopiedLink(false), 2000);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-900 dark:text-white text-xs font-mono font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                  title="Copy direct APK link"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedLink ? "COPIED" : "COPY"}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* METADATA PILLS & COMPATIBILITY */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-black/10 dark:border-neutral-800 text-[11px] font-mono">
-              <div className="border border-neutral-200 dark:border-neutral-800/60 p-2.5 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg">
-                <div className="text-slate-500 text-[10px]">COMPATIBILITY</div>
-                <div className="font-bold text-slate-900 dark:text-slate-100">Android 11+</div>
-              </div>
-              <div className="border border-neutral-200 dark:border-neutral-800/60 p-2.5 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg">
-                <div className="text-slate-500 text-[10px]">PACKAGE VERSION</div>
-                <div className="font-bold text-[#80ED99]">{dynamicVersion} (Dynamic)</div>
-              </div>
-              <div className="border border-neutral-200 dark:border-neutral-800/60 p-2.5 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg">
-                <div className="text-slate-500 text-[10px]">INSTALL METHOD</div>
-                <div className="font-bold text-slate-900 dark:text-slate-100">Direct Sideload APK</div>
-              </div>
-              <div className="border border-neutral-200 dark:border-neutral-800/60 p-2.5 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg">
-                <div className="text-slate-500 text-[10px]">UPDATES</div>
-                <div className="font-bold text-emerald-500">In-App OTA Auto-Sync</div>
-              </div>
             </div>
 
 

@@ -380,15 +380,38 @@ export class TimetableService {
       where: { id: data.semesterId, userId }
     });
     if (!ownsSemester) throw new Error("Forbidden: Semester does not belong to user");
+
+    const dayOfWeek = Number(data.dayOfWeek);
+    const startTime = normalizeTimeString(data.startTime, "09:00");
+    const endTime = normalizeTimeString(data.endTime, "10:00");
+    const slotType = data.slotType ? data.slotType.toLowerCase() : "lecture";
+
+    // Idempotent duplicate guard: if an identical active slot already exists, return it instead of inserting a duplicate
+    const existingDuplicate = await prisma.timetableSlot.findFirst({
+      where: {
+        semesterId: data.semesterId,
+        subjectId: data.subjectId,
+        dayOfWeek,
+        startTime,
+        endTime,
+        slotType,
+        validUntil: null,
+      },
+      include: { subject: true },
+    });
+    if (existingDuplicate) {
+      return existingDuplicate;
+    }
+
     const newSlot = await prisma.timetableSlot.create({
       data: {
         semesterId: data.semesterId,
         subjectId: data.subjectId,
-        dayOfWeek: Number(data.dayOfWeek),
-        startTime: normalizeTimeString(data.startTime, "09:00"),
-        endTime: normalizeTimeString(data.endTime, "10:00"),
+        dayOfWeek,
+        startTime,
+        endTime,
         room: data.room,
-        slotType: data.slotType ? data.slotType.toLowerCase() : "lecture",
+        slotType,
       },
       include: { subject: true },
     });

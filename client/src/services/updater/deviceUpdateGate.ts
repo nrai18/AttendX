@@ -32,9 +32,9 @@ export async function verifyNativeUpdaterEligibility(
     return { eligible: false, reason: "Not running inside native Android APK" };
   }
 
-  // 2. If logged out (pre-login launch), runtime check is authoritative
+  // 2. Require authenticated session before checking/prompting for APK updates
   if (!isUserAuthenticated()) {
-    return { eligible: true, reason: "Unauthenticated native Android launch" };
+    return { eligible: false, reason: "User not logged in" };
   }
 
   // 3. Verify via Linked Devices sessions (/users/sessions or offline cache)

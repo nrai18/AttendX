@@ -4,7 +4,6 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import { Preferences } from "@capacitor/preferences";
 import { Capacitor } from "@capacitor/core";
 import { api } from "../lib/api";
-import { toast } from "sonner";
 import { useAuthStore } from "./authStore";
 
 export interface QueuedRequest {
@@ -35,6 +34,56 @@ const syncChannel =
 
 let syncWatchdogTimer: any = null;
 let isFlushingMutex = false;
+
+// Cross-tab distributed flush lease so two open tabs never replay the same queued mutation simultaneously
+const TAB_INSTANCE_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+const FLUSH_LOCK_KEY = "attendx_offline_flush_lock";
+const FLUSH_LOCK_TTL_MS = 25000;
+
+const tryAcquireCrossTabFlushLock = (): boolean => {
+  if (typeof window === "undefined" || !window.localStorage) return true;
+  try {
+    const now = Date.now();
+    const raw = window.localStorage.getItem(FLUSH_LOCK_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        parsed?.tabId &&
+        parsed.tabId !== TAB_INSTANCE_ID &&
+        typeof parsed.expiresAt === "number" &&
+        parsed.expiresAt > now
+      ) {
+        return false;
+      }
+    }
+    window.localStorage.setItem(
+      FLUSH_LOCK_KEY,
+      JSON.stringify({ tabId: TAB_INSTANCE_ID, expiresAt: now + FLUSH_LOCK_TTL_MS }),
+    );
+    // Re-read immediately to detect simultaneous race across tabs
+    const confirmRaw = window.localStorage.getItem(FLUSH_LOCK_KEY);
+    const confirmParsed = confirmRaw ? JSON.parse(confirmRaw) : null;
+    return confirmParsed?.tabId === TAB_INSTANCE_ID;
+  } catch {
+    return true;
+  }
+};
+
+const releaseCrossTabFlushLock = () => {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(FLUSH_LOCK_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.tabId === TAB_INSTANCE_ID) {
+        window.localStorage.removeItem(FLUSH_LOCK_KEY);
+      }
+    }
+  } catch {}
+};
 
 const broadcastQueueUpdate = (queue: QueuedRequest[]) => {
   if (syncChannel) {
@@ -85,7 +134,10 @@ export const useOfflineStore = create<OfflineState>()(
             ...state.queue,
             {
               ...req,
-              id: Math.random().toString(36).substring(7),
+              id:
+                typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                  ? crypto.randomUUID()
+                  : `off_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
               timestamp: Date.now(),
             },
           ];
@@ -115,6 +167,7 @@ export const useOfflineStore = create<OfflineState>()(
       flushQueue: async () => {
         const { queue, isSyncing, dequeue } = get();
         if (isSyncing || isFlushingMutex || queue.length === 0) return;
+        if (!tryAcquireCrossTabFlushLock()) return;
         isFlushingMutex = true;
         set({ isSyncing: true });
 
@@ -124,6 +177,7 @@ export const useOfflineStore = create<OfflineState>()(
           if (useOfflineStore.getState().isSyncing || isFlushingMutex) {
             console.warn("[offlineStore] Sync deadlock watchdog triggered - releasing lock");
             isFlushingMutex = false;
+            releaseCrossTabFlushLock();
             useOfflineStore.setState({ isSyncing: false });
           }
         }, 45000);
@@ -240,6 +294,12 @@ export const useOfflineStore = create<OfflineState>()(
 
           // Process compacted queue in sequential order
           for (const req of compactedQueue) {
+            // Skip if another tab or concurrent action already dequeued this item
+            if (!useOfflineStore.getState().queue.some((q) => q.id === req.id)) {
+              continue;
+            }
+            // Refresh cross-tab lock lease during long sequential flushes
+            tryAcquireCrossTabFlushLock();
             // Respect exponential backoff on previously failed 500s/timeouts without letting later dependent mutations overtake
             if (req.lastAttempt && (req.retryCount || 0) > 0) {
               const backoffMs = Math.min(30000, Math.pow(2, req.retryCount || 1) * 2000);
@@ -301,6 +361,7 @@ export const useOfflineStore = create<OfflineState>()(
                 headers: {
                   ...req.headers,
                   "X-Offline-Retry": "true",
+                  "X-Idempotency-Key": req.id,
                   ...(freshToken ? { Authorization: `Bearer ${freshToken}` } : {}),
                 },
               });
@@ -437,9 +498,17 @@ export const useOfflineStore = create<OfflineState>()(
           }
 
           if (conflictCount > 0) {
-            toast.error(
-              `${conflictCount} offline action(s) were rejected by the server and rolled back.`,
-            );
+            try {
+              const { triggerDynamicHUD } = await import(
+                "../components/ui/dynamic-island-hud"
+              );
+              triggerDynamicHUD({
+                type: "trash",
+                title: "Sync Conflict",
+                subtitle: `${conflictCount} offline action(s) rejected and rolled back.`,
+                durationMs: 5000,
+              });
+            } catch {}
           } else if (successCount > 0) {
             try {
               const { triggerDynamicHUD } = await import(
@@ -452,14 +521,6 @@ export const useOfflineStore = create<OfflineState>()(
                 durationMs: 4500,
               });
             } catch {}
-
-            const firstSummary = syncedItems[0]?.summary
-              ? ` (${syncedItems[0].summary})`
-              : "";
-            toast.success(
-              `Synced ${successCount} offline action(s) with server!${firstSummary}`,
-              { id: "offline-sync", duration: 5000 },
-            );
           }
 
           // Broadcast sync completion event across tabs and to local listeners
@@ -545,6 +606,7 @@ export const useOfflineStore = create<OfflineState>()(
           }
         } finally {
           isFlushingMutex = false;
+          releaseCrossTabFlushLock();
           clearTimeout(syncWatchdogTimer);
           set({ isSyncing: false });
           try { console.groupEnd(); } catch {}
@@ -587,18 +649,18 @@ if (typeof window !== "undefined") {
               durationMs: 4500,
             });
           } catch {}
-
-          const firstSummary = syncedItems?.[0]?.summary
-            ? ` (${syncedItems[0].summary})`
-            : "";
-          toast.success(
-            `Synced ${successCount} offline action(s) with server!${firstSummary}`,
-            { id: "offline-sync", duration: 5000 },
-          );
         } else if (conflictCount > 0) {
-          toast.error(
-            `${conflictCount} offline action(s) were rejected by the server and rolled back.`,
-          );
+          try {
+            const { triggerDynamicHUD } = await import(
+              "../components/ui/dynamic-island-hud"
+            );
+            triggerDynamicHUD({
+              type: "trash",
+              title: "Sync Conflict",
+              subtitle: `${conflictCount} offline action(s) rejected and rolled back.`,
+              durationMs: 5000,
+            });
+          } catch {}
         }
 
         window.dispatchEvent(
@@ -621,6 +683,17 @@ if (typeof window !== "undefined") {
       }
     };
   }
+  window.addEventListener("storage", (event) => {
+    if (event.key === "attendx-offline-queue" && event.newValue) {
+      try {
+        const parsed = JSON.parse(event.newValue);
+        const remoteQueue = parsed?.state?.queue;
+        if (Array.isArray(remoteQueue)) {
+          useOfflineStore.setState({ queue: remoteQueue });
+        }
+      } catch {}
+    }
+  });
   window.addEventListener("online", () => {
     useOfflineStore.getState().flushQueue();
   });
