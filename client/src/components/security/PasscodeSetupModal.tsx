@@ -256,6 +256,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
       `}</style>
 
       <div
+        data-tour="passcode-setup-card"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-[2rem] border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#0b1016]/95 backdrop-blur-2xl text-slate-900 dark:text-slate-100 shadow-2xl p-6 space-y-5 relative"
       >

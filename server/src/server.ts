@@ -31,17 +31,24 @@ async function bootstrap() {
   // Attach graceful shutdown hooks
   MemoryMonitor.setupGracefulShutdown(server);
 
-  // Background non-blocking warmups (Gemini, Google OAuth JWKS, DeviceMapper, Cron)
-  CustomMlCopilotService.warmup();
-  AuthService.warmupGoogleCerts();
-  MemoryMonitor.log("Post-Gemini Warmup");
+  // Defer heavy background warmups so Render's initial port check and /api/health
+  // respond immediately with zero event-loop or CPU contention on cold start.
+  setTimeout(() => {
+    // Background non-blocking warmups (Gemini, Google OAuth JWKS, DeviceMapper, Cron)
+    CustomMlCopilotService.warmup();
+    AuthService.warmupGoogleCerts();
+    MemoryMonitor.log("Post-Gemini Warmup");
 
-  CronService.init();
-  MemoryMonitor.log("Post-Cron Init");
+    CronService.init();
+    MemoryMonitor.log("Post-Cron Init");
 
-  loadDeviceMapping().catch((err) => {
-    console.warn("[DeviceMapper] Background load skipped:", err?.message || err);
-  });
+    loadDeviceMapping().catch((err) => {
+      console.warn("[DeviceMapper] Background load skipped:", err?.message || err);
+    });
+
+    // Only announce releases in Render production after verifying the matching GitHub Release + .apk asset exist
+    scheduleVersionWatcher();
+  }, 1500);
 
   // Start periodic 5-minute memory monitoring
   MemoryMonitor.startPeriodicLogging();
@@ -54,9 +61,6 @@ async function bootstrap() {
       MemoryMonitor.log("Post-Redis Connect");
     });
   }
-
-  // Only announce releases in Render production after verifying the matching GitHub Release + .apk asset exist
-  scheduleVersionWatcher();
 }
 
 bootstrap().catch((err) => {

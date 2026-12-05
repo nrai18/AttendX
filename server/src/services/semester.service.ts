@@ -416,6 +416,7 @@ export class SemesterService {
     } else if (theoryExamEndDate && todayIso > theoryExamEndDate) {
       transitionStage = "labs_remaining";
       shouldShowBanner = true;
+      shouldPromptTransition = true;
       stageTitle = "End-Sem Theory Done — Just Lab Exams Remaining";
       stageSubtitle = lastLabExamDate
         ? `Practical evaluations wrap up by ${formatShortDate(lastLabExamDate)}. Next sem starts ${nextSemesterStartFormatted}.`

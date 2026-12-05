@@ -2,6 +2,37 @@ import { Release } from "../components/settings/ChangelogModal";
 
 export const OFFLINE_CHANGELOG: Release[] = [
   {
+    version: "4.6.0",
+    date: "Dec 5, 2026",
+    sections: [
+      {
+        title: "Interactive Guided Tour, Dimensional Rift Popups & Sync Polish",
+        items: [
+          {
+            icon: "🧭",
+            text: "Interactive Guided App Tour: Added a full 18-step guided tour across Today, Timetable, Calendar, Semester Overview, Holidays, Settings, Peer Sync, Replay, and AttendX AI — persisted in Prisma (hasTakenAppTour) so every new and existing user is guided once, with Play/Pause playback and Light/Dark navbar highlighting.",
+          },
+          {
+            icon: "⚡",
+            text: "Dimensional Rift Promo Popups: Introduced live database-backed AppBanner popups with a smooth GPU-accelerated diagonal screen-tear animation, custom images, and one-tap deep-link CTAs.",
+          },
+          {
+            icon: "🔄",
+            text: "Peer Sync Live Confirmation & Layout Fix: Added Redis-backed cross-instance transfer status polling, an animated rotating-arrow checkmark confirmation pill, clean spacing above BottomNav & AttendX AI, and responsive error wrapping on mobile & tablet.",
+          },
+          {
+            icon: "🔔",
+            text: "Android Hardware Notification Polish: Expanded BigTextStyle headers, summary labels, normalized collapsed previews, and attachment visibility across FCM and Class Reminder notifications.",
+          },
+          {
+            icon: "🛡️",
+            text: "Version Gate, Cold-Start & Today Speedup: Enforced minimum supported APK version checks with a clean Light/Dark update blocker, deferred heavy server warmups so Render /api/health boots cleanly, and parallelized Today transition-status loading.",
+          },
+        ],
+      },
+    ],
+  },
+  {
     version: "4.5.1",
     date: "Nov 30, 2026",
     sections: [

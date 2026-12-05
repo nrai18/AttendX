@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useScrollLock } from "../../hooks/useScrollLock";
+import { APP_TOUR_STEPS, useTourStore } from "../../stores/tourStore";
+import { shareAttendXApp } from "../../utils/shareApp";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { 
@@ -171,6 +173,62 @@ export const FloatingChatbot: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isVoiceOpen, setIsVoiceOpen] = useState(false);
+  const tourStepId = useTourStore((s) =>
+    s.isTourActive ? APP_TOUR_STEPS[s.stepIndex]?.id ?? null : null
+  );
+  const prevTourStepIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (tourStepId === "attendx-ai-chat") {
+      setIsVoiceOpen(false);
+      setIsOpen(true);
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === "tour-hi-user")) return prev;
+        const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        const next: Message[] = [
+          ...prev,
+          { id: "tour-hi-user", role: "user", content: "Hi", timestamp: nowTime },
+          {
+            id: "tour-hi-assistant",
+            role: "assistant",
+            content:
+              "Hi! Welcome to **AttendX AI** 👋 Ask me about your safe bunks, today's schedule, or switch to **Voice & Hands-Free Mode** for instant voice control.",
+            timestamp: nowTime,
+          },
+        ];
+        messagesRef.current = next;
+        return next;
+      });
+    } else if (tourStepId === "attendx-ai-voice") {
+      setIsOpen(false);
+      setIsVoiceOpen(true);
+      try {
+        NativeVoiceService.speak("Here for you. Welcome to AttendX.").catch(() => {
+          if (typeof window !== "undefined" && "speechSynthesis" in window) {
+            try {
+              window.speechSynthesis.cancel();
+              const utt = new SpeechSynthesisUtterance("Here for you. Welcome to AttendX.");
+              utt.rate = 1.0;
+              window.speechSynthesis.speak(utt);
+            } catch {}
+          }
+        });
+      } catch {}
+    } else if (
+      prevTourStepIdRef.current === "attendx-ai-chat" ||
+      prevTourStepIdRef.current === "attendx-ai-voice"
+    ) {
+      setIsVoiceOpen(false);
+      setIsOpen(false);
+      NativeVoiceService.stopSpeaking().catch(() => {});
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {}
+      }
+    }
+    prevTourStepIdRef.current = tourStepId;
+  }, [tourStepId]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [isListeningMic, setIsListeningMic] = useState(false);
@@ -1206,21 +1264,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           });
           refresh = true;
         } else if (action.type === 'SHARE_APP') {
-          let appLink = "https://www.attendx.tech"; try { const res = await api.get("/system/config"); if (res.data && res.data.appDownloadLink) appLink = res.data.appDownloadLink; } catch (e) {}
-          const shareText = `Download AttendX to manage your academic attendance easily!\n\n${appLink}`;
-          try {
-            const { Capacitor } = await import("@capacitor/core");
-            if (Capacitor.isNativePlatform()) {
-              const { Share } = await import("@capacitor/share");
-              await Share.share({ title: "Smart Attendance Manager", text: shareText, dialogTitle: "Share AttendX" });
-            } else if (navigator.share) {
-              await navigator.share({ title: "Smart Attendance Manager", text: shareText });
-            } else {
-              navigator.clipboard.writeText(shareText);
-            }
-          } catch (e) {
-            console.warn("Share failed", e);
-          }
+          await shareAttendXApp();
         } else if (action.type === 'CHANGE_REMINDER_FREQUENCY') {
           const rawFreq = String(action.payload.frequency || 'daily');
           let capFreq: 'Never'|'Daily'|'Weekly'|'Monthly' = 'Daily';
@@ -1514,6 +1558,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           }`}
         >
           <motion.button
+            data-tour="ai-fab"
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
             onClick={() => {
@@ -1547,6 +1592,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
       {/* Voice Mode Fullscreen Overlay */}
       <VoiceModeOverlay 
         isOpen={isVoiceOpen}
+        tourDemo={tourStepId === "attendx-ai-voice"}
         onClose={() => setIsVoiceOpen(false)}
         onSendMessage={async (q, inputMethod = 'voice') => {
           return await handleSendMessage(q, inputMethod);
@@ -1568,6 +1614,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
       <AnimatePresence>
         {isOpen && (
           <motion.div
+            data-tour="ai-chat-window"
             initial={{ opacity: 0, scale: 0.88, y: 35 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.88, y: 25 }}

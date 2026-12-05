@@ -608,6 +608,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
 
             {/* Box 2: Recommendation Action Callout */}
             <div
+              data-tour="forecast-buffer"
               className={`md:col-span-2 p-4 border rounded-2xl flex flex-col justify-center space-y-2 relative overflow-hidden ${isOverallOnTrack ? "bg-gradient-to-br from-emerald-500/10 to-teal-500/5 border-emerald-500/20" : "bg-gradient-to-br from-amber-500/10 to-orange-500/5 border-amber-500/20"}`}
             >
               <div

@@ -15,6 +15,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { useAttendanceStore } from "../../stores/attendanceStore";
 import { matchLogDate } from "./CalendarPage";
 import { triggerAttendancePopup, useAnimationPopupStore, AnimationType } from "../../stores/animationPopupStore";
+import { useTourStore } from "../../stores/tourStore";
 import { HOLIDAY_ASSETS } from "../../constants/holidayAssets";
 import { HolidayIconRenderer } from "../../components/common/HolidayIconRenderer";
 import { HolidayGreetingOverlay } from "../../components/common/HolidayGreetingOverlay";
@@ -776,7 +777,9 @@ export const TodayPage = () => {
   ]);
   const [isCreateSemesterOpen, setIsCreateSemesterOpen] = useState(false);
   const [isTransitionModalOpen, setIsTransitionModalOpen] = useState(false);
-  const [transitionStatus, setTransitionStatus] = useState<any>(null);
+  const [transitionStatus, setTransitionStatus] = useState<any>(() => {
+    return useCacheStore.getState().semester?.transitionStatus ?? null;
+  });
   const [dismissedReplayBannerKey, setDismissedReplayBannerKey] = useState<string | null>(null);
   const [glidingExtraId, setGlidingExtraId] = useState<string | null>(null);
   const [dyingExtras, setDyingExtras] = useState<
@@ -1281,7 +1284,6 @@ export const TodayPage = () => {
       title: "Join your section classroom",
       isCompleted: isStep10Done,
       onClick: () => {
-        markOnboardingStep("classroom");
         navigate("/classrooms");
       },
     },
@@ -2550,7 +2552,7 @@ export const TodayPage = () => {
 
         // If we haven't synced with the server yet, or if knownSem is missing/unverified, verify with /api/semesters/active
         const shouldQuerySem = !hasVerifiedSemesterRef.current || !knownSem;
-        const [semSettled, statusSettledInitial, res, onboardRes] =
+        const [semSettled, statusSettledInitial, res, onboardRes, trSettled] =
           await Promise.allSettled([
             !shouldQuerySem
               ? Promise.resolve({ data: knownSem })
@@ -2561,6 +2563,7 @@ export const TodayPage = () => {
             ),
             api.get(`/attendance/today?date=${reqDate}${force ? "&force=true" : ""}`, { signal }),
             api.get("/users/onboarding-status", { signal }),
+            api.get("/semesters/transition-status", { signal, silent: true, skipToast: true } as any),
           ]);
 
         // CRITICAL RACE CONDITION GUARD:
@@ -2612,21 +2615,24 @@ export const TodayPage = () => {
             searchParams.get("promptSemesterTransition") === "true";
 
           let fetchedTrStatus: any = null;
-          try {
-            const trRes = await api.get("/semesters/transition-status", { signal });
-            if (trRes?.data?.hasActiveSemester) {
-              fetchedTrStatus = trRes.data;
-              setTransitionStatus(trRes.data);
-            }
-          } catch {}
+          if (trSettled.status === "fulfilled" && trSettled.value?.data?.hasActiveSemester) {
+            fetchedTrStatus = trSettled.value.data;
+            setTransitionStatus(fetchedTrStatus);
+            const curSemCache = useCacheStore.getState().semester;
+            useCacheStore.getState().setCache("semester", {
+              ...curSemCache,
+              transitionStatus: fetchedTrStatus,
+            });
+          }
 
           const shouldPrompt =
             hasPromptParam ||
             now > semEndDate ||
             Boolean(fetchedTrStatus?.shouldPromptTransition);
-          if (shouldPrompt) {
+          if (shouldPrompt && !useTourStore.getState().isTourActive && !useTourStore.getState().isEntryOpen && !(window as any).__ATTENDX_FORCED_UPDATE__) {
+            const stageKey = fetchedTrStatus?.transitionStage || "all_done";
             const dismissed = sessionStorage.getItem(
-              `attendx_dismissed_transition_${semData.id}`,
+              `attendx_dismissed_transition_${semData.id}_${stageKey}`,
             );
             if (!dismissed) {
               setIsTransitionModalOpen(true);
@@ -3045,8 +3051,21 @@ export const TodayPage = () => {
     useAnimationPopupStore.getState().closeAnimation();
   }, [targetDateStr]);
 
+  const isTourOpenOrActive = useTourStore((s) => s.isTourActive || s.isEntryOpen);
+
+  useEffect(() => {
+    if (isTourOpenOrActive) {
+      setShowGreetingOverlay(false);
+      useAnimationPopupStore.getState().closeAnimation();
+    }
+  }, [isTourOpenOrActive]);
+
   // Greeting overlay & celebration animation when navigating to a holiday/event date
   useEffect(() => {
+    if (isTourOpenOrActive) {
+      setShowGreetingOverlay(false);
+      return;
+    }
     const matchedEvent = isEventMatchingDate(activeEvent, targetDateStr)
       ? activeEvent
       : null;
@@ -3087,12 +3106,22 @@ export const TodayPage = () => {
       return;
     }
 
-    if (lastGreetedDateRef.current === targetDateStr) {
+    const greetKey = `${targetDateStr}:${matchedEvent?.id || (isBirthday ? "birthday" : "event")}`;
+    let alreadyGreetedInSession = false;
+    try {
+      const raw = sessionStorage.getItem("attendx_greeted_dates");
+      const list = raw ? (JSON.parse(raw) as string[]) : [];
+      alreadyGreetedInSession = Array.isArray(list) && list.includes(greetKey);
+    } catch {}
+
+    if (lastGreetedDateRef.current === targetDateStr || alreadyGreetedInSession) {
       return;
     }
 
     // Settle on the matched date first so rapid < / > navigation checks the date before running the animation once
     const settleTimer = setTimeout(() => {
+      if ((window as any).__ATTENDX_FORCED_UPDATE__ || (window as any).__ATTENDX_BANNER_OPEN__) return;
+      if (useTourStore.getState().isTourActive || useTourStore.getState().isEntryOpen) return;
       if (targetDateStrRef.current !== targetDateStr) return;
       if (
         !isBirthday &&
@@ -3100,6 +3129,12 @@ export const TodayPage = () => {
       )
         return;
       lastGreetedDateRef.current = targetDateStr;
+      try {
+        const raw = sessionStorage.getItem("attendx_greeted_dates");
+        const list = raw ? (JSON.parse(raw) as string[]) : [];
+        const next = Array.isArray(list) ? Array.from(new Set([...list, greetKey])) : [greetKey];
+        sessionStorage.setItem("attendx_greeted_dates", JSON.stringify(next.slice(-30)));
+      } catch {}
       useAnimationPopupStore.getState().closeAnimation();
       setShowGreetingOverlay(true);
     }, 550);
@@ -3112,6 +3147,7 @@ export const TodayPage = () => {
     activeEvent?.endDate,
     targetDateStr,
     isBirthday,
+    isTourOpenOrActive,
   ]);
 
   const markAttendance = async (
@@ -5469,7 +5505,7 @@ export const TodayPage = () => {
             setIsTransitionModalOpen(false);
             if (activeSemester?.id) {
               sessionStorage.setItem(
-                `attendx_dismissed_transition_${activeSemester.id}`,
+                `attendx_dismissed_transition_${activeSemester.id}_${transitionStatus?.transitionStage || "all_done"}`,
                 "true",
               );
             }

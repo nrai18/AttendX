@@ -192,17 +192,52 @@ public class AttendXMessagingService extends MessagingService {
                     }
                     PendingIntent tapPI = PendingIntent.getActivity(this, reqCode, launchIntent, piFlags);
                     Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.drawable.attendx_notification_icon);
+                    String cleanTitle = notifTitle.trim();
+                    String rawBody = notifBody != null ? notifBody.trim() : "";
+                    String collapsedBody = rawBody.replaceAll("\\s+", " ").trim();
+
+                    String attachmentName = data.get("attachmentName");
+                    if (attachmentName == null || attachmentName.trim().isEmpty()) {
+                        String attUrl = data.get("attachmentUrl");
+                        if (attUrl != null && !attUrl.trim().isEmpty()) {
+                            int slash = attUrl.lastIndexOf('/');
+                            attachmentName = (slash >= 0 && slash < attUrl.length() - 1)
+                                ? attUrl.substring(slash + 1).split("\\?")[0]
+                                : "Attachment";
+                        }
+                    }
+
+                    String expandedBody = rawBody;
+                    if (attachmentName != null && !attachmentName.trim().isEmpty()) {
+                        expandedBody = (expandedBody.isEmpty() ? "" : expandedBody + "\n\n")
+                            + "\uD83D\uDCCE " + attachmentName.trim();
+                    }
+
+                    String summaryLabel = data.get("classroomName");
+                    if (summaryLabel == null || summaryLabel.trim().isEmpty()) {
+                        summaryLabel = data.get("summary");
+                    }
+
+                    NotificationCompat.BigTextStyle bigTextStyle = new NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(cleanTitle)
+                        .bigText(expandedBody);
+                    if (summaryLabel != null && !summaryLabel.trim().isEmpty()) {
+                        bigTextStyle.setSummaryText(summaryLabel.trim());
+                    }
 
                     NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_ALERTS)
                         .setSmallIcon(R.drawable.ic_stat_attendx)
                         .setLargeIcon(largeIcon)
-                        .setContentTitle(notifTitle)
-                        .setContentText(notifBody != null ? notifBody : "")
-                        .setStyle(new NotificationCompat.BigTextStyle().bigText(notifBody != null ? notifBody : ""))
+                        .setContentTitle(cleanTitle)
+                        .setContentText(collapsedBody)
+                        .setStyle(bigTextStyle)
                         .setColor(0xFF10B981)
                         .setPriority(NotificationCompat.PRIORITY_HIGH)
                         .setAutoCancel(true)
                         .setContentIntent(tapPI);
+                    if (summaryLabel != null && !summaryLabel.trim().isEmpty()) {
+                        builder.setSubText(summaryLabel.trim());
+                    }
 
                     if (nm != null) {
                         nm.notify(reqCode, builder.build());

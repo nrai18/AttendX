@@ -51,6 +51,7 @@ interface Classroom {
   _count: { members: number };
   createdBy: { name: string; email?: string };
   isDeleted?: boolean;
+  isRemoved?: boolean;
 }
 
 export const ClassroomsPage = () => {
@@ -766,15 +767,15 @@ export const ClassroomsPage = () => {
                   pointerEvents: isWhooshing ? "none" : undefined,
                 }}
                 className={`group rounded-2xl sm:rounded-3xl border transition-all duration-300 flex flex-col justify-between overflow-hidden shadow-xs hover:shadow-xl ${
-                  cls.isDeleted
-                    ? "bg-rose-500/[0.04] dark:bg-[#0e0708] border-dashed border-rose-500/50 hover:border-rose-500/80 shadow-rose-950/20"
+                  cls.isDeleted || cls.isRemoved
+                    ? "bg-rose-500/[0.04] dark:bg-[#0e0708] border-dashed border-rose-500/50 hover:border-rose-500/80 shadow-rose-950/20 opacity-80 grayscale-[0.45]"
                     : "bg-white dark:bg-[#0c0d0e] border-neutral-200 dark:border-white/10 hover:border-neutral-400 dark:hover:border-white/25"
                 }`}
               >
                 {/* 1. Google Classroom Thematic Top Header Banner */}
                 <div className="relative h-32 sm:h-36 w-full overflow-hidden p-4 sm:p-5 flex flex-col justify-between select-none">
                   {/* Full-Bleed Vector SVG Illustration */}
-                  <div className={`absolute inset-0 pointer-events-none transition-opacity ${cls.isDeleted ? "opacity-35" : "opacity-100"}`}>
+                  <div className={`absolute inset-0 pointer-events-none transition-opacity ${cls.isDeleted || cls.isRemoved ? "opacity-35" : "opacity-100"}`}>
                     {bannerTheme.renderIllustration()}
                   </div>
 
@@ -793,10 +794,10 @@ export const ClassroomsPage = () => {
                       )}
                     </div>
 
-                    {cls.isDeleted ? (
+                    {cls.isDeleted || cls.isRemoved ? (
                       <span className="inline-flex items-center gap-1 bg-rose-500/85 backdrop-blur-md text-slate-50 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md shadow-xs">
                         <AlertTriangle className="w-3 h-3" />
-                        Disbanded
+                        {cls.isRemoved ? "Removed" : "Disbanded"}
                       </span>
                     ) : isAdmin ? (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -830,7 +831,9 @@ export const ClassroomsPage = () => {
                       {cls.name}
                     </h3>
                     <p className="text-xs text-slate-100/85 font-medium drop-shadow-xs line-clamp-1">
-                      {cls.isDeleted ? (
+                      {cls.isRemoved ? (
+                        <span className="text-rose-300 font-semibold">⚠️ You were removed from this classroom</span>
+                      ) : cls.isDeleted ? (
                         <span className="text-rose-300 font-semibold">⚠️ Section disbanded by CR</span>
                       ) : (
                         `Created by ${cls.createdBy?.name || "Academic Representative"}`
@@ -887,7 +890,7 @@ export const ClassroomsPage = () => {
                     )}
                   </div>
 
-                  {cls.isDeleted ? (
+                  {cls.isDeleted || cls.isRemoved ? (
                     <button
                       type="button"
                       onClick={(e) => {

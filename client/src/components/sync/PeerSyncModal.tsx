@@ -20,7 +20,10 @@ type DateRangePreset = "This Week" | "Last 7 Days" | "Current Month" | "Full Sem
 
 export const PeerSyncModal = () => {
   const navigate = useNavigate();
-  const [mode, setMode] = useState<SyncMode>("RECEIVE");
+  const [mode, setMode] = useState<SyncMode>(() => {
+    const st = useSyncStore.getState();
+    return st.activeCode && st.expiresAt && st.expiresAt > Date.now() ? "SEND" : "RECEIVE";
+  });
   const [inputCode, setInputCode] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -121,6 +124,15 @@ export const PeerSyncModal = () => {
 
     return () => clearInterval(timer);
   }, [expiresAt, activeCode, clearActiveCode]);
+
+  useEffect(() => {
+    const onRedeemed = () => {
+      clearActiveCode();
+      setRemainingTime(0);
+    };
+    window.addEventListener("peer-sync-redeemed", onRedeemed);
+    return () => window.removeEventListener("peer-sync-redeemed", onRedeemed);
+  }, [clearActiveCode]);
 
   const handleGenerateCode = async () => {
     if (typeof navigator !== "undefined" && !navigator.onLine) {

@@ -11,10 +11,10 @@ Whenever writing backend or frontend code referencing Gemini Developer API model
 
 ## App Versioning & Native-Only Release Workflow (No OTA Updates)
 - **Native APK Only Policy:** AttendX distributes updates **exclusively via Native Android APK Releases** (`GitHubUpdater`, `NativeUpdateSheet`, & `ApkUpdaterPlugin`). **NEVER** bundle, trigger, or publish Capgo OTA web updates (`server/src/uploads/update.zip` or `node zip_dist.cjs`).
-- **Dynamic Versioning Permitted:** Version increments (e.g. `v4.3.1`, `v4.4.0`, etc.) are fully supported across `client/src/App.tsx`, `client/package.json`, `client/android/app/build.gradle` (`versionCode` & `versionName`), and `server/src/controllers/system.controller.ts` for the Native APK Updater.
+- **Dynamic Versioning Permitted:** Version increments (e.g. `v4.3.1`, `v4.4.0`, etc.) are fully supported across `package.json`, `client/package.json`, `server/package.json`, `client/android/app/build.gradle` (`versionCode` & `versionName`), `client/src/App.tsx`, and `server/src/controllers/system.controller.ts` for the Native APK Updater & Version Watcher.
 - **Changelog Tracking:** Document all new features, visual polish, bug fixes, and architectural adjustments under the corresponding version entry in `server/src/controllers/system.controller.ts` and in GitHub Release notes (including the APK `SHA256` hash in the GitHub Release body).
 - **Release Packaging:** Whenever packaging a release:
-  1. Increment/sync the app version across `client/package.json`, `client/android/app/build.gradle` (`versionCode` + `versionName`), `client/src/App.tsx`, and `latestVersion` in `server/src/controllers/system.controller.ts`.
+  1. Increment/sync the app version across `package.json`, `client/package.json`, `server/package.json` (required by `versionWatcher.ts` for automated FCM release broadcasts), `client/android/app/build.gradle` (`versionCode` + `versionName`), `client/src/App.tsx`, and `latestVersion` in `server/src/controllers/system.controller.ts`.
   2. Run `npm run build` in the `client` directory.
   3. Sync Capacitor with `npx cap copy android`.
   4. Compile the native APK (`.\gradlew.bat assembleDebug` / release) and copy the resulting APK to `C:\Users\Raina\OneDrive\Desktop\AttendX.apk`.

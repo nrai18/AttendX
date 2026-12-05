@@ -23,22 +23,21 @@ export const FeedbackAction: React.FC<InlineFeedbackProps> = ({
   };
 
   return (
-    <div className="flex h-14 items-center gap-3">
+    <div className="flex w-full max-w-full min-w-0 items-center justify-center gap-2.5">
       <MotionConfig
         transition={{ type: 'spring', bounce: 0.25, duration: 0.6 }}
       >
         <motion.div
-          animate={{ width: 'auto' }}
           layout
           initial={false}
           className={cn(
-            'relative z-20 flex items-center justify-center overflow-hidden border px-6 py-4',
+            'relative z-20 flex min-w-0 flex-1 items-center justify-center overflow-hidden border px-3.5 py-2.5',
             status === 'error'
-              ? 'border-neutral-200 bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-900'
+              ? 'border-red-200 bg-red-50 dark:border-red-900/60 dark:bg-neutral-900'
               : 'border-neutral-200 bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-900',
           )}
           style={{
-            borderRadius: 32,
+            borderRadius: 20,
           }}
         >
           <motion.div
@@ -46,7 +45,7 @@ export const FeedbackAction: React.FC<InlineFeedbackProps> = ({
             animate={{ opacity: 1, filter: 'blur(0px)' }}
             exit={{ opacity: 0, filter: 'blur(8px)' }}
             transition={{ type: 'spring', stiffness: 300, damping: 24 }}
-            className="flex items-center gap-2"
+            className="flex min-w-0 items-center gap-2"
           >
             <AnimatePresence mode="popLayout">
               <motion.div
@@ -56,15 +55,16 @@ export const FeedbackAction: React.FC<InlineFeedbackProps> = ({
                 animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
                 exit={{ opacity: 0, scale: 0.25, filter: 'blur(2px)' }}
                 transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
+                className="shrink-0"
               >
                 {status === 'error' ? (
                   <TbAlertOctagonFilled
-                    size={26}
+                    size={20}
                     className={cn('text-red-500 dark:text-red-500')}
                   />
                 ) : (
                   <LuCircleDotDashed
-                    size={26}
+                    size={20}
                     strokeWidth={2.8}
                     className={cn(
                       'animate-spin text-neutral-700 dark:text-neutral-200',
@@ -77,9 +77,9 @@ export const FeedbackAction: React.FC<InlineFeedbackProps> = ({
             <AnimatedText
               text={status === 'error' ? errorMessage : loadingMessage}
               className={cn(
-                'text-xl font-semibold',
+                'text-xs sm:text-sm font-bold leading-snug',
                 status === 'error'
-                  ? 'text-red-500'
+                  ? 'text-red-600 dark:text-red-400'
                   : 'text-neutral-700 dark:text-neutral-200',
               )}
             />
@@ -101,11 +101,12 @@ export const FeedbackAction: React.FC<InlineFeedbackProps> = ({
               whileHover={{ scale: 1.06 }}
               whileTap={{ scale: 0.94 }}
               onClick={handleRetry}
+              aria-label="Retry"
               className={cn(
-                'z-10 flex h-14 w-14 items-center justify-center rounded-full bg-neutral-900 text-white dark:bg-neutral-100 dark:text-black',
+                'z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-white dark:bg-neutral-100 dark:text-black cursor-pointer',
               )}
             >
-              <FaArrowRotateRight size={22} />
+              <FaArrowRotateRight size={17} />
             </motion.button>
           )}
         </AnimatePresence>
@@ -126,12 +127,13 @@ function AnimatedText({
   const chars = text.split('');
 
   return (
-    <span style={{ display: 'inline-flex' }}>
+    <span className="inline-flex flex-wrap min-w-0">
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           layout
           key={text}
-          style={{ display: 'inline-flex', willChange: 'transform' }}
+          className="inline-flex flex-wrap"
+          style={{ willChange: 'transform' }}
         >
           {chars.map((char, i) => (
             <motion.span

@@ -373,6 +373,16 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // Hard version cutoff (HTTP 426): lock app behind mandatory APK update
+    if (error.response?.status === 426 && error.response?.data?.code === 'FORCE_UPDATE_REQUIRED') {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('attendx-force-update-required', { detail: error.response.data }),
+        );
+      }
+      return Promise.reject(error);
+    }
+
     try {
       recentApiErrors.push({
         timestamp: new Date().toISOString(),

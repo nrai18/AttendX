@@ -88,6 +88,7 @@ export class UserService {
         birthday: true,
         passwordHash: true,
         googleId: true,
+        hasTakenAppTour: true,
         createdAt: true,
       },
     });
@@ -153,6 +154,19 @@ export class UserService {
     }
 
     if (updateData.birthday !== undefined) {
+      if (!updateData.birthday) {
+        updateData.birthday = null;
+      } else {
+        const rawBday = String(updateData.birthday).trim();
+        const isoBday = /^\d{4}-\d{2}-\d{2}$/.test(rawBday)
+          ? `${rawBday}T00:00:00.000Z`
+          : rawBday;
+        const parsedBday = new Date(isoBday);
+        if (Number.isNaN(parsedBday.getTime())) {
+          throw new Error("Invalid birthday date format.");
+        }
+        updateData.birthday = parsedBday;
+      }
       updateData.lastBirthdayEmailSentAt = null;
     }
 

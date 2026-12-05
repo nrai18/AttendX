@@ -388,6 +388,7 @@ export const BottomNav: React.FC = () => {
               <NavLink
                 key={item.path}
                 to={item.path}
+                data-tour={isActive ? "active-bottom-tab" : undefined}
                 onClick={(e) => {
                   e.preventDefault();
                   if ((isSemester || isPredictive || isReports || isClassrooms) && idx < 5) {

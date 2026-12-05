@@ -5,6 +5,7 @@ import { Menu, X, ArrowLeft, ArrowRight, CalendarDays, Brain, Users, Moon, Sun, 
 import { useAuthStore } from "../../stores/authStore";
 import { useThemeStore } from "../../stores/themeStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import { useConfigStore } from "../../stores/configStore";
 import { sanitizeDownloadUrl } from "../../utils/url";
 import { AppDownloadBanner } from "../../components/marketing/AppDownloadBanner";
@@ -30,7 +31,16 @@ export const LandingPage: React.FC = () => {
   });
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const hasLoggedInBefore =
+    typeof window !== "undefined" &&
+    localStorage.getItem("attendx_has_logged_in_before") === "true";
+  const getStartedTarget = isAuthenticated
+    ? "/today"
+    : hasLoggedInBefore
+      ? "/login"
+      : "/signup";
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  useScrollLock(isDownloadModalOpen || isMobileMenuOpen);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const dynamicDownloadLink = useConfigStore((state) => state.appDownloadLink);
@@ -159,7 +169,12 @@ export const LandingPage: React.FC = () => {
             <Download className="w-4 h-4" />
             <span>Download App</span>
           </button>
-          <Link to="/login" onClick={() => setIsMobileMenuOpen(false)} className="text-[#48CAE4] mt-1 px-8 py-3.5 border border-[#48CAE4]/30 rounded-full hover:bg-[#48CAE4]/10 transition-colors">Get Started</Link>
+          <Link to={getStartedTarget} onClick={() => setIsMobileMenuOpen(false)} className="text-[#48CAE4] mt-1 px-8 py-3.5 border border-[#48CAE4]/30 rounded-full hover:bg-[#48CAE4]/10 transition-colors">Get Started</Link>
+          {!isAuthenticated && (
+            <Link to="/login" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white underline underline-offset-4">
+              Already have an account? Log in
+            </Link>
+          )}
         </div>
       </div>
 
@@ -189,7 +204,13 @@ export const LandingPage: React.FC = () => {
               <span className="w-1 h-1 rounded-full bg-slate-50/30" />
               <a href="#support" className="hover:text-[#48CAE4] transition-colors whitespace-nowrap">Connect</a>
               <span className="w-1 h-1 rounded-full bg-slate-50/30" />
-              <Link to="/login" className="hover:text-[#48CAE4] transition-colors whitespace-nowrap">Get Started</Link>
+              <Link to={getStartedTarget} className="hover:text-[#48CAE4] transition-colors whitespace-nowrap">Get Started</Link>
+              {!isAuthenticated && (
+                <>
+                  <span className="w-1 h-1 rounded-full bg-slate-50/30" />
+                  <Link to="/login" className="hover:text-[#80ED99] transition-colors whitespace-nowrap">Log In</Link>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-2 lg:gap-4 z-20 shrink-0">
               {/* MOBILE APP DOWNLOAD BUTTON (Moved away from Get Started) */}
@@ -260,13 +281,23 @@ export const LandingPage: React.FC = () => {
               <span>Download App</span>
               <span className="text-[10px] font-mono font-bold bg-black/15 text-black px-1.5 py-0.5 rounded border border-black/20">APK</span>
             </button>
-            <Link 
-              to="/login"
-              className="w-full sm:w-auto px-8 h-14 rounded-none border-2 border-black dark:border-[#222222] bg-[#48CAE4] flex items-center justify-center gap-4 text-[#050505] font-black uppercase tracking-widest text-sm shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_0px_#111111] hover:-translate-y-1 hover:shadow-[10px_10px_0px_0px_rgba(0,0,0,1)] dark:hover:shadow-[10px_10px_0px_0px_#111111] transition-all cursor-pointer group"
-            >
-              <span>Get Started</span>
-              <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-            </Link>
+            <div className="flex flex-col items-center sm:items-end gap-1.5 w-full sm:w-auto">
+              <Link 
+                to={getStartedTarget}
+                className="w-full sm:w-auto px-8 h-14 rounded-none border-2 border-black dark:border-[#222222] bg-[#48CAE4] flex items-center justify-center gap-4 text-[#050505] font-black uppercase tracking-widest text-sm shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_0px_#111111] hover:-translate-y-1 hover:shadow-[10px_10px_0px_0px_rgba(0,0,0,1)] dark:hover:shadow-[10px_10px_0px_0px_#111111] transition-all cursor-pointer group"
+              >
+                <span>Get Started</span>
+                <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+              </Link>
+              {!isAuthenticated && (
+                <Link
+                  to="/login"
+                  className="text-[11px] font-mono text-slate-200/80 hover:text-white transition-colors underline decoration-dotted underline-offset-4"
+                >
+                  Already have an account? Log in
+                </Link>
+              )}
+            </div>
           </footer>
         </div>
 

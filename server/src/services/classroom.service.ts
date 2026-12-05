@@ -118,27 +118,38 @@ export class ClassroomService {
     });
 
     return members.map(m => {
-      const isCrOrAdmin = m.role === "admin" || m.classroom.createdById === userId;
+      const deniedList = m.classroom.deniedPosterIds || [];
+      const isRemoved = deniedList.includes(`removed:${userId}`);
+      const isCrOrAdmin = !isRemoved && (m.role === "admin" || m.classroom.createdById === userId);
       const perm = m.classroom.broadcastPermission || "admins";
       const allowedList = m.classroom.allowedPosterIds || [];
-      const deniedList = m.classroom.deniedPosterIds || [];
       let canPost = false;
-      if (isCrOrAdmin) {
-        canPost = true;
-      } else if (perm === "everyone") {
-        canPost = true;
-      } else if (perm === "only_selected") {
-        canPost = allowedList.includes(userId);
-      } else if (perm === "everyone_except") {
-        canPost = !deniedList.includes(userId);
+      if (!isRemoved) {
+        if (isCrOrAdmin) {
+          canPost = true;
+        } else if (perm === "everyone") {
+          canPost = true;
+        } else if (perm === "only_selected") {
+          canPost = allowedList.includes(userId);
+        } else if (perm === "everyone_except") {
+          canPost = !deniedList.includes(userId);
+        }
       }
+
+      const removedCount = deniedList.filter((id) => id.startsWith("removed:")).length;
+      const activeMemberCount = Math.max(0, (m.classroom._count?.members || 0) - removedCount);
 
       return {
         ...m.classroom,
+        _count: {
+          ...m.classroom._count,
+          members: activeMemberCount,
+        },
         userRole: isCrOrAdmin ? "admin" : m.role,
         canPost,
         joinedAt: m.joinedAt,
         isDeleted: Boolean(m.classroom.deletedAt),
+        isRemoved,
       };
     });
   }
@@ -258,8 +269,9 @@ export class ClassroomService {
       canPost,
       broadcastPermission: perm,
       allowedPosterIds: allowedList,
-      deniedPosterIds: deniedList,
+      deniedPosterIds: deniedList.filter((id) => !id.startsWith("removed:")),
       isDeleted: Boolean(member.classroom.deletedAt),
+      isRemoved: deniedList.includes(`removed:${userId}`),
       totalMembers,
       announcements,
       polls,
@@ -286,7 +298,22 @@ export class ClassroomService {
       throw err;
     }
 
-    const members = await prisma.classroomMember.findMany({
+    const classroomMeta = await prisma.classroom.findUnique({
+      where: { id: classroomId },
+      select: { deniedPosterIds: true },
+    });
+    const removedSet = new Set(
+      (classroomMeta?.deniedPosterIds || [])
+        .filter((x) => x.startsWith("removed:"))
+        .map((x) => x.slice("removed:".length)),
+    );
+    if (removedSet.has(userId)) {
+      const err = new Error("Access denied: You were removed from this classroom");
+      (err as any).status = 403;
+      throw err;
+    }
+
+    const rawMembers = await prisma.classroomMember.findMany({
       where: { classroomId },
       include: {
         user: {
@@ -306,6 +333,7 @@ export class ClassroomService {
         { joinedAt: 'asc' },
       ],
     });
+    const members = rawMembers.filter((m) => !removedSet.has(m.userId));
 
     return {
       classroomId,
@@ -728,6 +756,75 @@ export class ClassroomService {
   }
 
   /**
+   * Removes a member from a classroom (CR/Admin only), sends FCM push notification,
+   * and marks the member as removed so their dashboard shows a greyed-out card to delete.
+   */
+  static async removeMember(adminUserId: string, classroomId: string, targetUserId: string) {
+    const classroom = await prisma.classroom.findUnique({
+      where: { id: classroomId },
+      include: {
+        createdBy: { select: { name: true } },
+        members: { where: { userId: { in: [adminUserId, targetUserId] } } },
+      },
+    });
+    if (!classroom) {
+      const err = new Error("Classroom not found");
+      (err as any).status = 404;
+      throw err;
+    }
+    const adminMembership = classroom.members.find((m) => m.userId === adminUserId);
+    const isAdmin = classroom.createdById === adminUserId || adminMembership?.role === "admin";
+    if (!isAdmin) {
+      const err = new Error("Only the Classroom CR/Admin can remove members");
+      (err as any).status = 403;
+      throw err;
+    }
+    if (targetUserId === adminUserId || targetUserId === classroom.createdById) {
+      const err = new Error("Cannot remove the Classroom CR/Admin");
+      (err as any).status = 400;
+      throw err;
+    }
+    const targetMembership = classroom.members.find((m) => m.userId === targetUserId);
+    if (!targetMembership) {
+      return { success: true, message: "Member already removed" };
+    }
+
+    const marker = `removed:${targetUserId}`;
+    const existingDenied = classroom.deniedPosterIds || [];
+    if (!existingDenied.includes(marker)) {
+      await prisma.classroom.update({
+        where: { id: classroomId },
+        data: {
+          deniedPosterIds: [...existingDenied, marker],
+        },
+      });
+    }
+
+    const adminName = classroom.createdBy?.name || "Class Representative";
+    const tag = classroom.section ? `${classroom.name} (Sec ${classroom.section})` : classroom.name;
+    PushNotificationService.sendToUser(
+      targetUserId,
+      `🚫 Removed from ${tag}`,
+      `${adminName} removed you from this classroom. Open ClassroomHub to remove it from your dashboard.`,
+      {
+        type: "classroom_removed",
+        classroomId,
+        classroomName: classroom.name,
+        route: "/classrooms",
+        url: "/classrooms",
+      },
+    ).catch((err) => {
+      console.error("[RemoveMember] FCM push dispatch error:", err);
+    });
+
+    return {
+      success: true,
+      removedUserId: targetUserId,
+      message: "Member removed and notified via FCM",
+    };
+  }
+
+  /**
    * Leaves or removes a classroom from the user's dashboard (peers cleanup).
    */
   static async leaveClassroom(userId: string, classroomId: string) {
@@ -738,13 +835,26 @@ export class ClassroomService {
       },
     });
 
+    // Clear any removed:<userId> marker so user can re-join cleanly later if invited
+    const classroom = await prisma.classroom.findUnique({
+      where: { id: classroomId },
+      select: { deletedAt: true, deniedPosterIds: true },
+    });
+    const marker = `removed:${userId}`;
+    if (classroom?.deniedPosterIds?.includes(marker)) {
+      await prisma.classroom
+        .update({
+          where: { id: classroomId },
+          data: {
+            deniedPosterIds: classroom.deniedPosterIds.filter((id) => id !== marker),
+          },
+        })
+        .catch(() => {});
+    }
+
     // If classroom was already marked deleted and all members have cleaned up, purge it
     const remaining = await prisma.classroomMember.count({
       where: { classroomId },
-    });
-    const classroom = await prisma.classroom.findUnique({
-      where: { id: classroomId },
-      select: { deletedAt: true },
     });
 
     if (classroom?.deletedAt && remaining === 0) {

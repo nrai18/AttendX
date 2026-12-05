@@ -19,6 +19,7 @@ export function useNativeUpdates() {
   const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
+  const [isForcedUpdate, setIsForcedUpdate] = useState(false);
   const [hasCheckedInitial, setHasCheckedInitial] = useState(() => !nativeUpdater.isAvailable());
 
   const checkUpdates = useCallback(async (manual = false) => {
@@ -41,10 +42,12 @@ export function useNativeUpdates() {
       const res = await UpdateManager.checkForUpdates(manual);
       if (res.channel === "native-apk" && res.nativeInfo) {
         setUpdateInfo(res.nativeInfo);
+        if (res.nativeInfo.isForced) setIsForcedUpdate(true);
         const currentPhase = UpdateManager.getPhase();
         setPhase(currentPhase);
         setVerifiedPath(UpdateManager.getVerifiedFilePath());
         if (
+          res.nativeInfo.isForced ||
           currentPhase === "available" ||
           currentPhase === "verified" ||
           manual
@@ -110,6 +113,35 @@ export function useNativeUpdates() {
     };
     window.addEventListener("open-update-sheet", handleOpenSheet);
     return () => window.removeEventListener("open-update-sheet", handleOpenSheet);
+  }, [updateInfo, checkUpdates]);
+
+  // Listen for HTTP 426 FORCE_UPDATE_REQUIRED from backend versionGateMiddleware
+  useEffect(() => {
+    const onForceUpdate = (evt: Event) => {
+      if (!nativeUpdater.isAvailable()) return;
+      const detail = (evt as CustomEvent)?.detail || {};
+      setIsForcedUpdate(true);
+      setIsSheetOpen(true);
+      if (!updateInfo && detail?.latestVersion) {
+        setUpdateInfo({
+          tag: `v${String(detail.latestVersion).replace(/^v/i, "")}`,
+          versionName: String(detail.latestVersion).replace(/^v/i, ""),
+          releaseTitle: `Required Update v${detail.latestVersion}`,
+          changelogMarkdown: detail.message || "Please update AttendX to continue using all services.",
+          publishedAt: new Date().toISOString(),
+          apkUrl: detail.apkUrl || "https://github.com/nrai18/AttendX/releases/latest/download/AttendX.apk",
+          apkSizeMb: 29,
+          installedVersionCode: 0,
+          installedVersionName: String(detail.clientVersion || "0.0.0"),
+          isForced: true,
+          minSupportedVersion: detail.minSupportedVersion,
+        });
+        setPhase("available");
+      }
+      checkUpdates(true);
+    };
+    window.addEventListener("attendx-force-update-required", onForceUpdate);
+    return () => window.removeEventListener("attendx-force-update-required", onForceUpdate);
   }, [updateInfo, checkUpdates]);
 
   const startDownload = async () => {
@@ -206,6 +238,7 @@ export function useNativeUpdates() {
   };
 
   const snooze = async (hours = 24) => {
+    if (isForcedUpdate || updateInfo?.isForced) return;
     if (phase === "downloading") {
       await nativeUpdater.cancelDownload();
     }
@@ -217,6 +250,7 @@ export function useNativeUpdates() {
   };
 
   const dismiss = async () => {
+    if (isForcedUpdate || updateInfo?.isForced) return;
     if (phase === "downloading") {
       await nativeUpdater.cancelDownload();
       setProgress(null);
@@ -234,6 +268,7 @@ export function useNativeUpdates() {
     verifiedPath,
     errorMessage,
     isSheetOpen,
+    isForced: isForcedUpdate || Boolean(updateInfo?.isForced),
     hasCheckedInitial,
     setIsSheetOpen,
     checkUpdates,

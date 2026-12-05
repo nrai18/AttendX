@@ -38,6 +38,8 @@ export interface NativeUpdateInfo {
   expectedSha256?: string;
   installedVersionCode: number;
   installedVersionName: string;
+  isForced?: boolean;
+  minSupportedVersion?: string;
 }
 
 export interface DownloadProgressInfo {

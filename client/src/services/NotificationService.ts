@@ -508,7 +508,8 @@ export class NotificationService {
           });
         } else if (
           type === "classroom_deleted" ||
-          type === "classroom_disbanded"
+          type === "classroom_disbanded" ||
+          type === "classroom_removed"
         ) {
           window.dispatchEvent(
             new CustomEvent("fcm_classroom_deleted", {
@@ -545,6 +546,9 @@ export class NotificationService {
           data.title ||
           data.pushTitle
         ) {
+          if (type === "peer_sync_redeemed") {
+            window.dispatchEvent(new CustomEvent("peer-sync-redeemed", { detail: data }));
+          }
           triggerDynamicHUD({
             type: type === "peer_sync_redeemed" ? "success" : "sparkle",
             label: title,
@@ -644,7 +648,8 @@ export class NotificationService {
           );
         } else if (
           type === "classroom_deleted" ||
-          type === "classroom_disbanded"
+          type === "classroom_disbanded" ||
+          type === "classroom_removed"
         ) {
           window.dispatchEvent(
             new CustomEvent("fcm_classroom_deleted", {

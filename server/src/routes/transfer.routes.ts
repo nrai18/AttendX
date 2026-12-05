@@ -16,6 +16,7 @@ const retrieveLimiter = rateLimit({
 router.post("/send", authenticate, TransferController.sendTransfer);
 router.post("/retrieve", authenticate, retrieveLimiter, TransferController.retrieveTransfer);
 router.post("/confirm-sync", authenticate, TransferController.confirmSync);
+router.get("/status/:code", authenticate, TransferController.getTransferStatus);
 // SEC-03 FIX: cronAuth guards this with x-cron-secret header. No auth = 403.
 router.get("/cron/cleanup", cronAuth, TransferController.cleanup);
 

@@ -1,11 +1,13 @@
 import { Router } from "express";
 import { SystemController } from "../controllers/system.controller";
+import { BannerController } from "../controllers/banner.controller";
 import { cronAuth } from "../middleware/authenticate";
 
 const router = Router();
 
 router.get("/config", SystemController.getConfig);
 router.get("/update", SystemController.getUpdateManifest);
+router.get("/banners/active", BannerController.getActiveBanners);
 router.get("/download-update", SystemController.downloadUpdate);
 router.get("/cron/birthdays", cronAuth, SystemController.triggerBirthdayCron);
 router.post("/cron/birthdays", cronAuth, SystemController.triggerBirthdayCron);

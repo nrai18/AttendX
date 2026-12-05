@@ -14,6 +14,7 @@ import { Capacitor } from "@capacitor/core";
 import { hapticMedium, hapticSuccess, hapticError } from "../../utils/haptics";
 import { SoundFX } from "../../utils/soundEffects";
 import {
+  clearPendingNativeAuthResult,
   ensureGoogleSignInInitialized,
   getCachedLocationHeaders,
   isGoogleSignInCanceledError,
@@ -187,6 +188,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
       }
       hapticSuccess();
       SoundFX.playLoginChimeSound();
+      try {
+        const PasswordCred = (window as any).PasswordCredential;
+        if (PasswordCred && navigator.credentials?.store) {
+          navigator.credentials
+            .store(
+              new PasswordCred({
+                id: email.trim(),
+                password,
+                name: res.data.user?.name || email.trim(),
+              }),
+            )
+            .catch(() => {});
+        }
+      } catch {}
       setAuth(res.data.user, res.data.accessToken, res.data.refreshToken);
       let target = "/today";
       try {
@@ -310,6 +325,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
         setError(null);
         const authResult = await signInWithNativeGoogle((status) => setGoogleStatus(status));
 
+        clearPendingNativeAuthResult();
         hapticSuccess();
         SoundFX.playLoginChimeSound();
         setAuth(authResult.user, authResult.accessToken, authResult.refreshToken);

@@ -121,6 +121,8 @@ public class RingerForegroundService extends Service {
             .setContentText("Phone is silenced until " + timeStr)
             .setSubText("Do Not Disturb Active")
             .setStyle(new NotificationCompat.BigTextStyle()
+                .setBigContentTitle("Class in Session")
+                .setSummaryText("Do Not Disturb Active")
                 .bigText("🔕 Current Class: " + cleanTitle + "\n\nYour phone is muted via AttendX. It will automatically unmute at " + timeStr + "."))
             .setColor(0xFF10B981)
             .setOngoing(true)

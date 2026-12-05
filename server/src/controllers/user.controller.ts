@@ -89,10 +89,11 @@ export class UserController {
         let hasCalendar = false;
         let hasAttendance = false;
 
-        const [firstAtt, attLoggedCache, soundConfigured] = await Promise.all([
+        const [firstAtt, attLoggedCache, soundConfigured, firstClassroom] = await Promise.all([
           prisma.attendance.findFirst({ where: { userId }, select: { id: true } }),
           CacheService.getOrSet(userId, "pref:has_attendance", async () => false),
           CacheService.getOrSet(userId, "pref:sound_effects", async () => false),
+          prisma.classroomMember.findFirst({ where: { userId }, select: { id: true } }),
         ]);
         hasAttendance = !!firstAtt || Boolean(attLoggedCache);
 
@@ -121,7 +122,9 @@ export class UserController {
           hasUsedPredictive: user?.hasUsedPredictive ?? false,
           hasUsedPeerSync: user?.hasUsedPeerSync ?? false,
           hasConfiguredSound: Boolean(soundConfigured),
+          hasJoinedClassroom: !!firstClassroom,
           onboardingDismissed: user?.onboardingDismissed ?? false,
+          hasTakenAppTour: user?.hasTakenAppTour ?? false,
         };
       });
 
@@ -135,13 +138,14 @@ export class UserController {
   static async updateOnboardingStatus(req: AuthenticatedRequest, res: Response) {
     try {
       const userId = req.user!.userId;
-      const { hasUsedVoiceMode, hasUsedPredictive, hasUsedPeerSync, onboardingDismissed, step } = req.body;
+      const { hasUsedVoiceMode, hasUsedPredictive, hasUsedPeerSync, onboardingDismissed, hasTakenAppTour, step } = req.body;
 
       const dataToUpdate: any = {};
       if (hasUsedVoiceMode !== undefined) dataToUpdate.hasUsedVoiceMode = !!hasUsedVoiceMode;
       if (hasUsedPredictive !== undefined) dataToUpdate.hasUsedPredictive = !!hasUsedPredictive;
       if (hasUsedPeerSync !== undefined) dataToUpdate.hasUsedPeerSync = !!hasUsedPeerSync;
       if (onboardingDismissed !== undefined) dataToUpdate.onboardingDismissed = !!onboardingDismissed;
+      if (hasTakenAppTour !== undefined) dataToUpdate.hasTakenAppTour = !!hasTakenAppTour;
 
       if (step === "attendance" || step === "onboarding_attendance") {
         await CacheService.set(userId, "pref:has_attendance", true);
@@ -153,6 +157,7 @@ export class UserController {
         await CacheService.set(userId, "pref:sound_effects", true);
       }
       if (step === "dismiss") dataToUpdate.onboardingDismissed = true;
+      if (step === "app_tour") dataToUpdate.hasTakenAppTour = true;
 
       let updatedUser: any = null;
       if (Object.keys(dataToUpdate).length > 0) {
@@ -164,6 +169,7 @@ export class UserController {
             hasUsedPredictive: true,
             hasUsedPeerSync: true,
             onboardingDismissed: true,
+            hasTakenAppTour: true,
           }
         });
       } else {
@@ -174,6 +180,7 @@ export class UserController {
             hasUsedPredictive: true,
             hasUsedPeerSync: true,
             onboardingDismissed: true,
+            hasTakenAppTour: true,
           }
         });
       }

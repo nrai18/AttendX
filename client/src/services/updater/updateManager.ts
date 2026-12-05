@@ -3,6 +3,19 @@ import { nativeUpdater } from "./nativeUpdater";
 import { UpdateStorage } from "./updateStorage";
 import { NativeUpdateInfo, UpdatePhase } from "./updateTypes";
 import { verifyNativeUpdaterEligibility } from "./deviceUpdateGate";
+import { api } from "../../lib/api";
+
+function compareSemverStr(a?: string | null, b?: string | null): number {
+  const clean = (s?: string | null) =>
+    String(s || "0.0.0").replace(/^v/i, "").trim().split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const pa = clean(a);
+  const pb = clean(b);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
 
 export class UpdateManager {
   private static activeNativeUpdate: NativeUpdateInfo | null = null;
@@ -27,12 +40,31 @@ export class UpdateManager {
     const { info: nativeInfo, status } = await GitHubUpdater.checkForNativeUpdateWithStatus(force);
 
     if (nativeInfo) {
-      this.activeNativeUpdate = nativeInfo;
-      const isSnoozed = await UpdateStorage.isSnoozed(nativeInfo.tag);
-      let isSessionDismissed = false;
+      // Check server minSupportedVersion policy (lag >= 2 versions => forced update)
+      let minSupportedVersion: string | undefined;
       try {
-        isSessionDismissed = sessionStorage.getItem(`dismissed_update_${nativeInfo.tag}`) === "true";
-      } catch (_) {}
+        const cfgRes = await api.get("/system/config", { silent: true, skipToast: true, timeout: 4000 } as any);
+        if (cfgRes?.data?.minSupportedVersion) {
+          minSupportedVersion = String(cfgRes.data.minSupportedVersion);
+        }
+      } catch {}
+
+      const isForced = Boolean(
+        minSupportedVersion &&
+          nativeInfo.installedVersionName &&
+          compareSemverStr(nativeInfo.installedVersionName, minSupportedVersion) < 0,
+      );
+      nativeInfo.isForced = isForced;
+      if (minSupportedVersion) nativeInfo.minSupportedVersion = minSupportedVersion;
+
+      this.activeNativeUpdate = nativeInfo;
+      const isSnoozed = isForced ? false : await UpdateStorage.isSnoozed(nativeInfo.tag);
+      let isSessionDismissed = false;
+      if (!isForced) {
+        try {
+          isSessionDismissed = sessionStorage.getItem(`dismissed_update_${nativeInfo.tag}`) === "true";
+        } catch (_) {}
+      }
 
       // Verify cached APK still exists on disk and passes validation (cacheDir may be evicted by Android)
       let validExistingFile: string | null = null;

@@ -8,6 +8,7 @@ import "express-async-errors";
 import rateLimit from "express-rate-limit";
 import path from "path";
 import { idempotencyMiddleware } from "./middlewares/idempotency.middleware";
+import { versionGateMiddleware } from "./middlewares/versionGate.middleware";
 
 import authRoutes from "./routes/auth.routes";
 import userRoutes from "./routes/user.routes";
@@ -67,6 +68,7 @@ const limiter = rateLimit({
   max: 1000,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.path === "/health" || req.originalUrl === "/api/health",
 });
 app.use("/api", limiter);
 
@@ -78,6 +80,7 @@ app.use("/api", (req, res, next) => {
   next();
 });
 app.use("/api", idempotencyMiddleware);
+app.use("/api", versionGateMiddleware);
 
 // Registered Routes
 app.use("/api/auth", authRoutes);

@@ -41,15 +41,20 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [loadingSemesters, setLoadingSemesters] = useState(false);
 
+  // Strict 6-month academic cycles: Jan–Jun (0..5) = Even, Jul–Dec (6..11) = Odd
+  const now = new Date();
+  const currentMonthIdx = now.getMonth();
+  const isEvenCycle = currentMonthIdx >= 0 && currentMonthIdx <= 5;
+  const cycleYear = now.getFullYear();
+
   // Form fields
   const [year, setYear] = useState("1");
-  const [semesterOption, setSemesterOption] = useState("1");
+  const [semesterOption, setSemesterOption] = useState(() => (isEvenCycle ? "2" : "1"));
   
-  const currentMonth = new Date().toISOString().slice(0, 7); // YYYY-MM
-  const dateIn4Months = new Date(new Date().setMonth(new Date().getMonth() + 4));
-  const defaultEndMonth = dateIn4Months.toISOString().slice(0, 7);
+  const defaultStartMonth = isEvenCycle ? `${cycleYear}-01` : `${cycleYear}-07`;
+  const defaultEndMonth = isEvenCycle ? `${cycleYear}-06` : `${cycleYear}-12`;
   
-  const [startMonth, setStartMonth] = useState(currentMonth);
+  const [startMonth, setStartMonth] = useState(defaultStartMonth);
   const [endMonth, setEndMonth] = useState(defaultEndMonth);
   const [autoSyncTemplates, setAutoSyncTemplates] = useState(true);
   const [isCreating, setIsCreating] = useState(false);
@@ -88,11 +93,11 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
     }
   }, [isOpen]);
 
-  // Update semester options when year changes
+  // Update semester options when year changes (even cycle -> Sem 2/4/6/8, odd cycle -> Sem 1/3/5/7)
   useEffect(() => {
     const y = parseInt(year);
-    setSemesterOption(String(y * 2 - 1)); // default to odd semester for that year
-  }, [year]);
+    setSemesterOption(String(isEvenCycle ? y * 2 : y * 2 - 1));
+  }, [year, isEvenCycle]);
 
   if (!isOpen) return null;
 

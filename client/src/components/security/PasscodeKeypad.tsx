@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { motion } from "framer-motion";
 import { Delete, Fingerprint } from "lucide-react";
 import { SoundFX } from "../../utils/soundEffects";
 import { hapticLight, hapticSelection } from "../../utils/haptics";
@@ -35,32 +36,48 @@ export const PasscodePinBoxes: React.FC<PinBoxesProps> = ({
   isSuccess = false,
 }) => {
   return (
-    <div
-      className={`flex items-center justify-center gap-3 py-2 ${
-        isError ? "animate-[vaultShake_0.36s_ease-in-out]" : ""
-      }`}
+    <motion.div
+      animate={
+        isError
+          ? { x: [0, -9, 9, -6, 6, -3, 3, 0] }
+          : { x: 0 }
+      }
+      transition={{ duration: 0.36, ease: "easeInOut" }}
+      className="flex items-center justify-center gap-3 py-2"
     >
       {Array.from({ length: maxLength }).map((_, i) => {
         const isFilled = i < valueLength;
         const isActive = !isSuccess && !isError && i === valueLength;
         return (
-          <div
+          <motion.div
             key={i}
-            className={`w-12 h-14 rounded-xl flex items-center justify-center font-mono font-black text-xl transition-all duration-200 border ${
+            animate={
               isError
-                ? "bg-rose-500/15 border-rose-500 text-rose-500 scale-95 shadow-[0_0_14px_rgba(244,63,94,0.35)]"
+                ? { scale: 0.94 }
+                : isSuccess
+                  ? { scale: 1.06 }
+                  : isFilled
+                    ? { scale: [0.88, 1.08, 1] }
+                    : isActive
+                      ? { scale: 1.04 }
+                      : { scale: 1 }
+            }
+            transition={{ type: "spring", stiffness: 420, damping: 24 }}
+            className={`w-12 h-14 rounded-xl flex items-center justify-center font-mono font-black text-xl transition-colors duration-200 border ${
+              isError
+                ? "bg-rose-500/15 border-rose-500 text-rose-500 shadow-[0_0_14px_rgba(244,63,94,0.35)]"
                 : isSuccess || isFilled
-                  ? "bg-emerald-500/20 dark:bg-emerald-500/25 border-emerald-500 text-emerald-700 dark:text-emerald-300 scale-105 shadow-[0_0_16px_rgba(16,185,129,0.35)]"
+                  ? "bg-emerald-500/20 dark:bg-emerald-500/25 border-emerald-500 text-emerald-700 dark:text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.35)]"
                   : isActive
-                    ? "bg-white dark:bg-white/[0.06] border-emerald-500/80 shadow-[0_0_14px_rgba(16,185,129,0.28)] scale-105"
+                    ? "bg-white dark:bg-white/[0.06] border-emerald-500/80 shadow-[0_0_14px_rgba(16,185,129,0.28)]"
                     : "bg-slate-100/90 dark:bg-white/[0.03] border-slate-300 dark:border-white/20"
             }`}
           >
             {isFilled ? "✦" : ""}
-          </div>
+          </motion.div>
         );
       })}
-    </div>
+    </motion.div>
   );
 };
 

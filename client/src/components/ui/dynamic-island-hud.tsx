@@ -132,7 +132,7 @@ export const DynamicIslandHUD: React.FC = () => {
     <div
       style={{
         position: "fixed",
-        top: "calc(env(safe-area-inset-top, 0px) + 8px)",
+        top: "calc(env(safe-area-inset-top, 0px) + 12px)",
         left: 0,
         right: 0,
         zIndex: 2147483647,
@@ -194,12 +194,12 @@ export const DynamicIslandHUD: React.FC = () => {
               transition: { duration: 0.28, ease: [0.32, 0, 0.67, 0] }
             }}
             transition={{ type: "spring", stiffness: 440, damping: 25, mass: 0.72 }}
-            className={`pointer-events-auto select-none cursor-pointer flex items-center gap-3 px-4 py-2.5 rounded-full bg-white/95 dark:bg-[#0a0a0c]/95 backdrop-blur-2xl border border-slate-200/90 dark:border-white/15 text-slate-900 dark:text-white max-w-[calc(100vw-24px)] sm:max-w-lg transition-all active:scale-95 ${getGlowShadow(
+            className={`pointer-events-auto select-none cursor-pointer flex items-center gap-3 px-4 py-3 rounded-[22px] bg-white/95 dark:bg-[#0a0a0c]/95 backdrop-blur-2xl border border-slate-200/90 dark:border-white/15 text-slate-900 dark:text-white max-w-[calc(100vw-32px)] sm:max-w-lg transition-all active:scale-95 ${getGlowShadow(
               currentHUD.type
             )}`}
           >
             {/* Animated Icon Badge */}
-            <div className="w-7 h-7 rounded-full bg-slate-100 dark:bg-white/10 border border-slate-200/80 dark:border-white/20 flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-white/10 border border-slate-200/80 dark:border-white/20 flex items-center justify-center shrink-0">
               {currentHUD.type === "plane" && (
                 <motion.div
                   initial={{ x: -12, y: 10, rotate: -20, opacity: 0 }}
@@ -286,11 +286,11 @@ export const DynamicIslandHUD: React.FC = () => {
 
             {/* Text Info */}
             <div className="flex flex-col pr-1 min-w-0 flex-1">
-              <span className="text-xs font-bold tracking-tight text-slate-900 dark:text-white/95 leading-tight break-words">
+              <span className="text-xs font-bold tracking-tight text-slate-900 dark:text-white/95 leading-snug break-words whitespace-pre-line">
                 {currentHUD.title || currentHUD.label}
               </span>
               {currentHUD.subtitle && (
-                <span className="text-[10.5px] text-slate-600 dark:text-white/70 font-medium leading-tight mt-0.5 break-words">
+                <span className="text-[11px] text-slate-600 dark:text-white/70 font-medium leading-snug mt-0.5 break-words whitespace-pre-line">
                   {currentHUD.subtitle}
                 </span>
               )}

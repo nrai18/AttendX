@@ -16,7 +16,7 @@ export const WhatsNewPage: React.FC = () => {
   const localAvatarUrl = useLocalAvatar(user?.id, user?.avatarUrl);
   const snap = buildOfflineWrapSnapshot();
   const mountedAtRef = useRef<number>(Date.now());
-  const currentVersion = String(pkg.version || localStorage.getItem("app_version") || "4.5.1")
+  const currentVersion = String(pkg.version || localStorage.getItem("app_version") || "4.6.0")
     .replace(/^v/i, "")
     .trim();
 

@@ -187,6 +187,21 @@ export class ClassroomController {
     }
   }
 
+  static async removeMember(req: AuthenticatedRequest, res: Response) {
+    try {
+      const { id, memberId } = req.params;
+      const result = await ClassroomService.removeMember(
+        req.user!.userId,
+        String(id),
+        String(memberId),
+      );
+      res.json(result);
+    } catch (error: any) {
+      console.error("[ClassroomController] removeMember error:", error);
+      res.status(error.status || 500).json({ message: error.message || "Failed to remove member" });
+    }
+  }
+
   static async createPoll(req: AuthenticatedRequest, res: Response) {
     try {
       const { id } = req.params;

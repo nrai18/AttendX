@@ -14,7 +14,8 @@ import {
   Megaphone,
   UserCheck,
   AlertCircle,
-  Lock
+  Lock,
+  Trash2
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCacheStore } from "../../stores/cacheStore";
@@ -420,7 +421,7 @@ export const ClassroomRosterModal: React.FC<ClassroomRosterModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Role & Permissions Tag */}
+                      {/* Role & Permissions Tag + CR Remove Member */}
                       <div className="flex items-center gap-1.5 shrink-0">
                         {isAdmin ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
@@ -428,9 +429,38 @@ export const ClassroomRosterModal: React.FC<ClassroomRosterModalProps> = ({
                             CR / Admin
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase bg-neutral-100 dark:bg-white/5 border border-neutral-200 dark:border-white/10 text-muted-foreground">
-                            Classmate
-                          </span>
+                          <>
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase bg-neutral-100 dark:bg-white/5 border border-neutral-200 dark:border-white/10 text-muted-foreground">
+                              Classmate
+                            </span>
+                            {isCrOrAdmin && !isDeleted && (
+                              <button
+                                type="button"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  try {
+                                    hapticMedium();
+                                    await api.delete(`/classrooms/${classroomId}/members/${m.userId}`);
+                                    setMembers((prev) => prev.filter((item) => item.userId !== m.userId));
+                                    triggerDynamicHUD({
+                                      type: "trash",
+                                      label: "Member Removed",
+                                      subtitle: `${m.name} was removed & notified`,
+                                      durationMs: 3600,
+                                    });
+                                    window.dispatchEvent(new Event("fcm_classroom_deleted"));
+                                  } catch (err: any) {
+                                    toast.error(err?.response?.data?.message || "Failed to remove member");
+                                  }
+                                }}
+                                title={`Remove ${m.name} from classroom`}
+                                aria-label={`Remove ${m.name}`}
+                                className="p-1.5 rounded-lg text-rose-500/80 hover:text-rose-500 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/25 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>

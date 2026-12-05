@@ -10,6 +10,7 @@ import { Capacitor } from "@capacitor/core";
 import { hapticMedium, hapticSuccess, hapticError } from "../../utils/haptics";
 import { SoundFX } from "../../utils/soundEffects";
 import {
+  clearPendingNativeAuthResult,
   ensureGoogleSignInInitialized,
   getCachedLocationHeaders,
   isGoogleSignInCanceledError,
@@ -42,6 +43,7 @@ export const SignupPage: React.FC = () => {
         setError(null);
         const authResult = await signInWithNativeGoogle((status) => setGoogleStatus(status));
 
+        clearPendingNativeAuthResult();
         hapticSuccess();
         SoundFX.playLoginChimeSound();
         setAuth(authResult.user, authResult.accessToken, authResult.refreshToken);

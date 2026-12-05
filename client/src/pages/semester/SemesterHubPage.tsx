@@ -16,6 +16,7 @@ import { useCacheStore } from "../../stores/cacheStore";
 import { useAttendanceStore } from "../../stores/attendanceStore";
 import { useOfflineStore } from "../../stores/offlineStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
+import { useTourStore } from "../../stores/tourStore";
 import { DiscreteTabs } from "../../components/ui/discrete-tabs";
 import { toast } from "sonner";
 import { TimedUndoAction } from "../../components/ui/timed-undo-action";
@@ -366,6 +367,7 @@ export const SemesterHubPage = () => {
   }, [events]);
 
   useEffect(() => {
+    if (useTourStore.getState().isTourActive) return;
     if (
       activeTab === "timeline" &&
       !highlightedEventId &&
@@ -1180,7 +1182,7 @@ export const SemesterHubPage = () => {
       <div className="px-1.5 py-4 sm:p-4 md:p-8 w-full mx-auto pb-28 md:pb-8 flex flex-col min-h-full space-y-6 overflow-x-hidden">
       
       {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+      <div data-tour="semester-overview-top" className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-bold text-foreground tracking-tight">Semester Overview</h1>
           <p className="text-muted-foreground mt-1">
@@ -1622,7 +1624,7 @@ export const SemesterHubPage = () => {
 
           {activeTab === "timeline" && (
             <div id="semester-timeline-container" className="max-w-2xl mx-auto py-8 scroll-mt-20">
-              <h2 className="text-xl font-bold text-foreground mb-8">Semester Journey</h2>
+              <h2 data-tour="semester-journey-top" className="text-xl font-bold text-foreground mb-8 scroll-mt-24">Semester Journey</h2>
               <div id="semester-journey-cards" className="space-y-0 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px before:h-full before:w-0.5 before:bg-border scroll-mt-20">
                 {(isClearingDomino && dominoSnapshotEvents.length > 0 ? dominoSnapshotEvents : events).map((event, idx) => {
                   const isPast = isAfter(today, parseLocalDate(event.endDate || event.date));
@@ -1810,7 +1812,7 @@ export const SemesterHubPage = () => {
         )}
 
         {activeTab === "holidays" as any && (
-          <div className="py-2">
+          <div data-tour="semester-holidays" className="py-2">
             <HolidayListTab 
               semesterId={activeSemester?.id} 
               semesterStartDate={activeSemester?.startDate}

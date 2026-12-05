@@ -661,6 +661,7 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesProps> = ({ isOpen, onClo
             className="fixed inset-0 bg-white/50 dark:bg-black/60 backdrop-blur-md will-change-[opacity]"
           />
           <motion.div
+            data-tour="linked-devices-card"
             initial={{ opacity: 0, scale: 0.97, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 16 }}

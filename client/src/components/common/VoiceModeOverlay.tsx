@@ -16,6 +16,7 @@ interface VoiceModeOverlayProps {
   pendingActionMsgId?: string;
   onConfirmPendingAction?: (msgId: string) => void;
   onCancelPendingAction?: (msgId: string) => void;
+  tourDemo?: boolean;
 }
 
 const VISUAL_FILLER_PHRASES = [
@@ -249,6 +250,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   pendingActionMsgId,
   onConfirmPendingAction,
   onCancelPendingAction,
+  tourDemo = false,
 }) => {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -1023,7 +1025,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       setIsSpeaking(false);
       isSpeakingRef.current = false;
 
-      // Start listening cleanly without storing fake answer text in lastResponse
+      // Start listening cleanly without storing fake answer text in lastResponse (skip mic in tourDemo)
+      if (tourDemo) {
+        return;
+      }
       const t = setTimeout(() => {
         if (isOpenRef.current) {
           startListening();
@@ -1076,6 +1081,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     return () => { listener.then(l => l.remove()); };
   }, []);
   const getUiState = () => {
+    if (tourDemo) return "SPEAKING";
     if (isProcessing) return "PROCESSING";
     if (isSpeaking) return "SPEAKING";
     if (isListening) return "LISTENING";
@@ -1184,10 +1190,26 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           {/* Center Content: AI Orb & Transcript */}
           <main className="flex-1 flex flex-col items-center justify-center px-5 py-4 gap-8 lg:gap-14 relative min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
 
+            <div data-tour="ai-voice-orb" className="w-full flex flex-col items-center">
             {/* Dynamic Transcript Area (above orb for visibility) */}
             <div className="w-full max-w-2xl px-4 sm:px-8 text-center min-h-[104px] flex items-end justify-center z-10">
               <AnimatePresence mode="wait">
-                {uiState === "LISTENING" && transcript ? (
+                {tourDemo ? (
+                  <motion.div
+                    key="tour-demo-caption"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="space-y-1.5"
+                  >
+                    <p className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                      Here for you
+                    </p>
+                    <p className="text-sm sm:text-base font-medium text-emerald-600 dark:text-[#80ED99]">
+                      Welcome to AttendX
+                    </p>
+                  </motion.div>
+                ) : uiState === "LISTENING" && transcript ? (
                   <motion.p
                     key="transcript"
                     initial={{ opacity: 0, y: 10 }}
@@ -1252,6 +1274,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
             {/* Dual-Theme Animated Orb */}
             <AnimatedVoiceOrb uiState={uiState} />
+            </div>
 
             {/* Pending Action Confirmation Buttons */}
             <AnimatePresence>

@@ -26,6 +26,7 @@ import { LinkedDevicesModal } from "../../components/ui/linked-devices";
 import { confirmDeleteToast } from "../../components/ui/confirm-delete-toast";
 import { SemesterTransitionModal } from "../../components/semester/SemesterTransitionModal";
 import { SoundFX } from "../../utils/soundEffects";
+import { shareAttendXApp } from "../../utils/shareApp";
 import { triggerDynamicHUD } from "../../components/ui/dynamic-island-hud";
 import {
   Settings,
@@ -572,15 +573,15 @@ export const SettingsPage: React.FC = () => {
     if (isFeedback) setIsFeedbackOpen(true);
     if (isAppInfo) setShowAppInfoModal(true);
 
-    // Only close modals via route effect if navigating back from a deep-linked URL section to /settings
-    if (!sec && prevSecRef.current) {
-      setIsEditProfileOpen(false);
-      setIsLinkedDevicesOpen(false);
-      setIsPasscodeOpen(false);
-      setIsChangelogOpen(false);
-      setIsFeedbackOpen(false);
-      setShowAppInfoModal(false);
-      restoreScrollPosition();
+    // Close any deep-linked modal from a previous section when switching to another section or back to /settings
+    if (prevSecRef.current && prevSecRef.current !== (sec || null)) {
+      if (!isEditProfile) setIsEditProfileOpen(false);
+      if (!isDevices) setIsLinkedDevicesOpen(false);
+      if (!isPasscodeSec) setIsPasscodeOpen(false);
+      if (!isChangelog) setIsChangelogOpen(false);
+      if (!isFeedback) setIsFeedbackOpen(false);
+      if (!isAppInfo) setShowAppInfoModal(false);
+      if (!sec) restoreScrollPosition();
     }
     prevSecRef.current = sec || null;
   }, [location.hash, location.pathname, section, searchParams]);
@@ -1790,7 +1791,9 @@ export const SettingsPage: React.FC = () => {
               Peer Sync
             </h1>
           </div>
-          <PeerSyncModal />
+          <div data-tour="peer-sync-card">
+            <PeerSyncModal />
+          </div>
         </div>
       )}
 
@@ -2102,7 +2105,7 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-wider px-1">
             Account
           </h2>
-          <div className="bg-card border border-border/70 rounded-2xl shadow-md overflow-hidden">
+          <div data-tour="settings-account-card" className="bg-card border border-border/70 rounded-2xl shadow-md overflow-hidden">
             <button
               onClick={() => {
                 recordScroll();
@@ -2268,7 +2271,7 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-wider px-1">
             General
           </h2>
-          <div className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
+          <div data-tour="settings-general" className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
             {/* Set criteria */}
             <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -2608,7 +2611,7 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider px-1">
             Timetable Alerts
           </h2>
-          <div className="bg-white dark:bg-[#111113] border border-black/10 dark:border-white/10 rounded-2xl p-4 shadow-sm space-y-4">
+          <div data-tour="settings-timetable-alerts" className="bg-white dark:bg-[#111113] border border-black/10 dark:border-white/10 rounded-2xl p-4 shadow-sm space-y-4">
             <FrostedLockedLevel
               isLocked={!hasNotifPermission || (isNativeApp && !hasExactAlarmPermission)}
               title={!hasNotifPermission ? "Class Alerts Locked" : "Alarms Permission Locked"}
@@ -3086,35 +3089,12 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-wider px-1">
             App
           </h2>
-          <div className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
+          <div data-tour="settings-support" className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
             {/* Share App */}
             <button
-              onClick={async () => {
+              onClick={() => {
                 recordScroll();
-                const appLink =
-                  updateManifest?.appDownloadLink || "https://www.attendx.tech";
-                const shareText = `Download AttendX to manage your academic attendance easily!\n\n${appLink}`;
-                try {
-                  const { Capacitor } = await import("@capacitor/core");
-                  if (Capacitor.isNativePlatform()) {
-                    const { Share } = await import("@capacitor/share");
-                    await Share.share({
-                      title: "Smart Attendance Manager",
-                      text: shareText,
-                      dialogTitle: "Share AttendX",
-                    });
-                  } else if (navigator.share) {
-                    await navigator.share({
-                      title: "Smart Attendance Manager",
-                      text: shareText,
-                    });
-                  } else {
-                    navigator.clipboard.writeText(shareText);
-                    toast.success("App link copied to clipboard!");
-                  }
-                } catch (e) {
-                  console.warn("Share failed", e);
-                }
+                void shareAttendXApp(updateManifest?.appDownloadLink);
               }}
               className="w-full text-left p-4 hover:bg-muted/50 transition-colors flex items-center gap-3 cursor-pointer"
             >
@@ -3178,7 +3158,7 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-wider px-1">
             Support
           </h2>
-          <div className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
+          <div data-tour="settings-feedback-card" className="bg-card border border-border/70 rounded-2xl divide-y divide-border/50 shadow-md">
             <div
               onClick={() => {
                 recordScroll();

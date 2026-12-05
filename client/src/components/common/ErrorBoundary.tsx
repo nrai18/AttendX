@@ -1,4 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from "react";
+import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
 import { FeedbackModal, resolveCategory } from "../support/FeedbackModal";
 import { Toaster } from "sonner";
 
@@ -16,6 +18,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   private errorLog: any[] = [];
   private originalConsoleError = console.error;
+  private backButtonHandle: { remove: () => Promise<void> } | null = null;
 
   componentDidMount() {
     console.error = (...args: any[]) => {
@@ -23,10 +26,29 @@ export class ErrorBoundary extends Component<Props, State> {
       if (this.errorLog.length > 50) this.errorLog.shift(); // Keep last 50
       this.originalConsoleError.apply(console, args);
     };
+
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener("backButton", () => {
+        if (!this.state.hasError) return;
+        if (this.state.isFeedbackOpen) {
+          this.setState({ isFeedbackOpen: false });
+          return;
+        }
+        window.location.href = "/?reloaded=1";
+      })
+        .then((handle) => {
+          this.backButtonHandle = handle;
+        })
+        .catch(() => {});
+    }
   }
 
   componentWillUnmount() {
     console.error = this.originalConsoleError;
+    if (this.backButtonHandle) {
+      this.backButtonHandle.remove().catch(() => {});
+      this.backButtonHandle = null;
+    }
   }
 
   public state: State = {

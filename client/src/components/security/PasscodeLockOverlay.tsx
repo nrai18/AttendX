@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { motion } from "framer-motion";
 import { Capacitor } from "@capacitor/core";
 import { Fingerprint, Lock, LogOut, ShieldCheck } from "lucide-react";
 import { useAppLockStore } from "../../stores/appLockStore";
@@ -201,7 +202,16 @@ export const PasscodeLockOverlay: React.FC = () => {
         <div className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full bg-teal-500/10 dark:bg-sky-500/12 blur-3xl" />
       </div>
 
-      <div className="relative z-10 w-full max-w-sm rounded-3xl border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-[#0d1319]/90 backdrop-blur-2xl shadow-2xl p-6 sm:p-7 flex flex-col items-center gap-4">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.94, y: 14 }}
+        animate={
+          isSuccess
+            ? { opacity: 0, scale: 1.05, y: -8 }
+            : { opacity: 1, scale: 1, y: 0 }
+        }
+        transition={{ type: "spring", stiffness: 320, damping: 26 }}
+        className="relative z-10 w-full max-w-sm rounded-3xl border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-[#0d1319]/90 backdrop-blur-2xl shadow-2xl p-6 sm:p-7 flex flex-col items-center gap-4"
+      >
         {/* Badge */}
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono font-bold uppercase tracking-wider">
           <ShieldCheck className="w-3.5 h-3.5" />
@@ -300,7 +310,7 @@ export const PasscodeLockOverlay: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </motion.div>
     </div>,
     document.body,
   );

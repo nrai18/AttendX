@@ -84,6 +84,7 @@ interface FeedData {
   allowedPosterIds?: string[];
   deniedPosterIds?: string[];
   isDeleted?: boolean;
+  isRemoved?: boolean;
   totalMembers?: number;
   announcements: Announcement[];
   polls?: ClassroomPoll[];
@@ -1093,7 +1094,7 @@ export const ClassroomFeedPage = () => {
             </div>
 
             {/* Action Bar Below Banner */}
-            {!feed.isDeleted && (
+            {!feed.isDeleted && !feed.isRemoved && (
               <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   {/* View Classmates / Roster (Clickable by EVERYONE) */}
@@ -1183,12 +1184,16 @@ export const ClassroomFeedPage = () => {
         );
       })()}
 
-      {/* Disbanded Classroom Alert Banner */}
-      {feed.isDeleted && (
+      {/* Disbanded / Removed Classroom Alert Banner */}
+      {(feed.isDeleted || feed.isRemoved) && (
         <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs animate-in fade-in duration-200">
           <div className="flex items-center gap-2.5 text-rose-600 dark:text-rose-400 font-medium">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>This section hub was disbanded by the Class Representative. Clean it up from your dashboard.</span>
+            <span>
+              {feed.isRemoved
+                ? "You were removed from this classroom by the Class Representative. Delete it from your dashboard."
+                : "This section hub was disbanded by the Class Representative. Clean it up from your dashboard."}
+            </span>
           </div>
           <button
             onClick={handleLeaveAndExit}
@@ -1862,7 +1867,7 @@ export const ClassroomFeedPage = () => {
           classroomName={feed.classroom?.name || "Classroom"}
           isCrOrAdmin={feed.role === "admin"}
           canBroadcast={Boolean(feed.canPost || feed.role === "admin")}
-          isDeleted={Boolean(feed.isDeleted)}
+          isDeleted={Boolean(feed.isDeleted || feed.isRemoved)}
           initialPermission={feed.broadcastPermission || feed.classroom?.broadcastPermission || "admins"}
           initialAllowedPosterIds={feed.allowedPosterIds || feed.classroom?.allowedPosterIds || []}
           initialDeniedPosterIds={feed.deniedPosterIds || feed.classroom?.deniedPosterIds || []}

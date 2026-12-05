@@ -29,6 +29,7 @@ interface Props {
   onCancelDownload?: () => void;
   onInstall: () => void;
   onSnooze: (hours: number) => void;
+  isForced?: boolean;
 }
 
 export const NativeUpdateSheet: React.FC<Props> = ({
@@ -42,31 +43,32 @@ export const NativeUpdateSheet: React.FC<Props> = ({
   onCancelDownload,
   onInstall,
   onSnooze,
+  isForced = false,
 }) => {
   useScrollLock(isOpen);
 
-  // Register Android Hardware Back Button to dismiss sheet safely
+  // Register Android Hardware Back Button (blocked when forced update is active)
   useEffect(() => {
     if (!isOpen) return;
     const unregister = useBackHandlerStore.getState().register(() => {
-      onClose();
+      if (!isForced) onClose();
       return true;
     });
     return () => unregister();
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, isForced]);
 
   if (!isOpen || !updateInfo) return null;
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] sm:p-4 bg-white/50 dark:bg-black/60 backdrop-blur-xl animate-in fade-in duration-200">
-      {/* Centered Floating Frosted Liquid Glass Modal (Mobile & Desktop, Light & Dark) */}
-      <div className="relative bg-white/85 dark:bg-[#0d0e11]/85 backdrop-blur-2xl backdrop-saturate-150 text-slate-900 dark:text-zinc-100 border border-slate-900/10 dark:border-white/15 rounded-3xl w-full max-w-md overflow-hidden shadow-[0_24px_64px_-12px_rgba(15,23,42,0.22)] dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)] flex flex-col max-h-[86dvh] ring-1 ring-emerald-500/20 dark:ring-emerald-400/20">
+    <div className="fixed inset-0 z-[20000] flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] sm:p-4 bg-slate-900/45 dark:bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+      {/* Centered Floating Modal (Mobile & Desktop, Light & Dark) */}
+      <div className="relative bg-white dark:bg-[#0d0e11] text-slate-900 dark:text-zinc-100 border border-slate-900/15 dark:border-white/15 rounded-3xl w-full max-w-md overflow-hidden shadow-[0_24px_64px_-12px_rgba(15,23,42,0.28)] dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85)] flex flex-col max-h-[86dvh] ring-1 ring-emerald-500/20 dark:ring-emerald-400/20">
         {/* Specular Top Glass Rim Reflection */}
         <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white/90 dark:via-white/30 to-transparent z-20" />
 
         {/* Header */}
-        <div className="p-5 sm:p-6 pb-4 border-b border-slate-900/10 dark:border-white/10 flex items-start justify-between gap-3 shrink-0 bg-white/55 dark:bg-white/[0.03] backdrop-blur-xl">
+        <div className="p-5 sm:p-6 pb-4 border-b border-slate-900/10 dark:border-white/10 flex items-start justify-between gap-3 shrink-0 bg-slate-50/90 dark:bg-white/[0.03]">
           <div className="flex items-center gap-3.5 min-w-0">
             {/* App Icon Glass Squircle */}
             <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:bg-white/[0.08] dark:border-white/15 dark:text-slate-50 backdrop-blur-md flex items-center justify-center text-xl shadow-xs shrink-0">
@@ -74,9 +76,19 @@ export const NativeUpdateSheet: React.FC<Props> = ({
             </div>
 
             <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-700 dark:text-emerald-400 font-bold mb-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
-                SYSTEM UPDATE • BUILD {updateInfo.tag}
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-mono font-bold mb-1 ${
+                  isForced
+                    ? "bg-rose-500/15 border-rose-500/35 text-rose-700 dark:text-rose-400"
+                    : "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                    isForced ? "bg-rose-500 dark:bg-rose-400" : "bg-emerald-500 dark:bg-emerald-400"
+                  }`}
+                />
+                {isForced ? `REQUIRED UPDATE • SERVICES PAUSED` : `SYSTEM UPDATE • BUILD ${updateInfo.tag}`}
               </div>
               <h2 className="text-lg font-black tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2 truncate">
                 AttendX {updateInfo.versionName}
@@ -88,17 +100,27 @@ export const NativeUpdateSheet: React.FC<Props> = ({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-2.5 rounded-full bg-slate-900/[0.06] hover:bg-slate-900/[0.12] dark:bg-white/[0.07] dark:hover:bg-white/[0.14] text-slate-600 hover:text-slate-900 dark:text-zinc-300 dark:hover:text-slate-50 backdrop-blur-md transition-colors cursor-pointer shrink-0"
-            title="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!isForced && (
+            <button
+              onClick={onClose}
+              className="p-2.5 rounded-full bg-slate-900/[0.06] hover:bg-slate-900/[0.12] dark:bg-white/[0.07] dark:hover:bg-white/[0.14] text-slate-600 hover:text-slate-900 dark:text-zinc-300 dark:hover:text-slate-50 backdrop-blur-md transition-colors cursor-pointer shrink-0"
+              title="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Scrollable Body */}
         <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1 scrollbar-hide text-xs">
+          {isForced && (
+            <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-2xl text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="font-medium leading-relaxed">
+                Your app is 2 or more versions behind. Services are paused until you update to v{updateInfo.versionName}.
+              </span>
+            </div>
+          )}
           {errorMessage && (
             <div className="p-3 bg-destructive/15 border border-destructive/30 backdrop-blur-md rounded-2xl text-destructive flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -115,7 +137,7 @@ export const NativeUpdateSheet: React.FC<Props> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 sm:p-5 pt-3.5 border-t border-slate-900/10 dark:border-white/10 bg-white/55 dark:bg-white/[0.04] backdrop-blur-2xl shrink-0 space-y-3">
+        <div className="p-4 sm:p-5 pt-3.5 border-t border-slate-900/10 dark:border-white/10 bg-slate-50/95 dark:bg-white/[0.04] shrink-0 space-y-3">
           {phase === "verified" ? (
             <div className="space-y-3">
               <button
@@ -206,20 +228,22 @@ export const NativeUpdateSheet: React.FC<Props> = ({
                 <Download className="w-4 h-4" />
                 Download and Install ({updateInfo.apkSizeMb} MB)
               </button>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  onClick={() => onSnooze(24)}
-                  className="py-2.5 px-4 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.12] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-800 dark:text-zinc-200 font-bold text-xs transition-all text-center cursor-pointer border border-slate-900/10 dark:border-white/10 backdrop-blur-md"
-                >
-                  Remind Tomorrow
-                </button>
-                <button
-                  onClick={onClose}
-                  className="py-2.5 px-4 rounded-xl bg-transparent hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-slate-50 font-bold text-xs transition-all text-center cursor-pointer border border-transparent"
-                >
-                  Later
-                </button>
-              </div>
+              {!isForced && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    onClick={() => onSnooze(24)}
+                    className="py-2.5 px-4 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.12] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-800 dark:text-zinc-200 font-bold text-xs transition-all text-center cursor-pointer border border-slate-900/10 dark:border-white/10 backdrop-blur-md"
+                  >
+                    Remind Tomorrow
+                  </button>
+                  <button
+                    onClick={onClose}
+                    className="py-2.5 px-4 rounded-xl bg-transparent hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08] text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-slate-50 font-bold text-xs transition-all text-center cursor-pointer border border-transparent"
+                  >
+                    Later
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

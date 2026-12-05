@@ -141,6 +141,7 @@ model User {
   hasUsedPredictive       Boolean   @default(false)
   hasUsedPeerSync         Boolean   @default(false)
   onboardingDismissed     Boolean   @default(false)
+  hasTakenAppTour         Boolean   @default(false)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
   deletedAt        DateTime?
@@ -636,4 +637,27 @@ model AcademicTemplate {
 
   @@index([kind, year])
   @@map("academic_templates")
+}
+
+model AppBanner {
+  id            String    @id @default(uuid())
+  title         String
+  subtitle      String?
+  badge         String?
+  imageUrl      String?
+  ctaLabel      String    @default("Explore")
+  ctaRoute      String?
+  animationType String    @default("dimensional_rift") // "dimensional_rift" | "spotlight_card" | "celebration"
+  accentColor   String    @default("#6ee755")
+  showOnce      Boolean   @default(true)
+  isActive      Boolean   @default(true)
+  priority      Int       @default(0)
+  startsAt      DateTime  @default(now())
+  endsAt        DateTime?
+  createdBy     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([isActive, startsAt, endsAt])
+  @@map("app_banners")
 }

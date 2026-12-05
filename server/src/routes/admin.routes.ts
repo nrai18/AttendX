@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { AdminController } from "../controllers/admin.controller";
+import { BannerController } from "../controllers/banner.controller";
 import { authenticate } from "../middleware/authenticate";
 import { authorizeRole } from "../middleware/authorizeRole";
 
@@ -19,5 +20,11 @@ router.put("/templates/holidays/:year", AdminController.updateHolidayTemplate);
 router.get("/templates/calendars/:year/:semesterType", AdminController.getAcademicCalendarTemplate);
 router.put("/templates/calendars/:year/:semesterType", AdminController.updateAcademicCalendarTemplate);
 router.post("/templates/propagate", AdminController.propagateAcademicTemplates);
+
+// App Pop-up Banners
+router.get("/banners", BannerController.listAllBanners);
+router.post("/banners", BannerController.createBanner);
+router.patch("/banners/:id", BannerController.updateBanner);
+router.delete("/banners/:id", BannerController.deleteBanner);
 
 export default router;

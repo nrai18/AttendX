@@ -8,6 +8,33 @@ const DEFAULT_GOOGLE_CLIENT_ID =
 
 let initPromise: Promise<void> | null = null;
 let lastWarmupAt = 0;
+let oauthInProgress = false;
+let inFlightGoogleSignIn: Promise<NativeGoogleAuthResult> | null = null;
+
+const PENDING_OAUTH_STORAGE_KEY = "attendx_pending_oauth_result";
+
+export function isOAuthInProgress(): boolean {
+  return oauthInProgress;
+}
+
+export function consumePendingNativeAuthResult(): NativeGoogleAuthResult | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_OAUTH_STORAGE_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(PENDING_OAUTH_STORAGE_KEY);
+    const parsed = JSON.parse(raw);
+    if (parsed?.user && parsed?.accessToken) {
+      return parsed as NativeGoogleAuthResult;
+    }
+  } catch {}
+  return null;
+}
+
+export function clearPendingNativeAuthResult(): void {
+  try {
+    sessionStorage.removeItem(PENDING_OAUTH_STORAGE_KEY);
+  } catch {}
+}
 
 function getGoogleClientId(): string {
   return (
@@ -146,78 +173,105 @@ export interface NativeGoogleAuthResult {
 export async function signInWithNativeGoogle(
   onStatusChange?: (status: string) => void
 ): Promise<NativeGoogleAuthResult> {
-  warmUpAuthServer(true);
-  onStatusChange?.("Opening Google...");
-  await ensureGoogleSignInInitialized();
-
-  let signInResult: any;
-  try {
-    signInResult = await GoogleSignIn.signIn();
-  } catch (pickerErr: any) {
-    const pickerMsg = String(pickerErr?.message || "").toLowerCase();
-    const pickerCode = String(pickerErr?.code || "").toLowerCase();
-    const isTransientPickerError =
-      !isGoogleSignInCanceledError(pickerErr) &&
-      (pickerCode.includes("not_initialized") ||
-        pickerMsg.includes("not initialized") ||
-        pickerMsg.includes("interrupted") ||
-        pickerMsg.includes("temporarily"));
-
-    if (isTransientPickerError) {
-      await ensureGoogleSignInInitialized(true);
-      await new Promise((r) => setTimeout(r, 250));
-      signInResult = await GoogleSignIn.signIn();
-    } else {
-      throw pickerErr;
-    }
+  // Single-flight deduplication: never start a second OAuth session if one is already active
+  if (inFlightGoogleSignIn) {
+    onStatusChange?.("Finishing Google Sign-In...");
+    return inFlightGoogleSignIn;
   }
 
-  const idToken = signInResult?.idToken;
-  if (!idToken || typeof idToken !== "string") {
-    throw new Error("Google did not return an identity token. Please try again.");
-  }
-
-  const headers = getCachedLocationHeaders();
-  const maxAttempts = 3;
-  let lastError: any = null;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (attempt === 1) {
-      onStatusChange?.("Signing in with Google...");
-    } else if (attempt === 2) {
-      onStatusChange?.("Waking up server, retrying...");
-    } else {
-      onStatusChange?.("Almost there...");
-    }
-
+  oauthInProgress = true;
+  inFlightGoogleSignIn = (async () => {
     try {
-      const res = await api.post(
-        "/auth/google/native",
-        { idToken },
-        {
-          headers,
-          timeout: 45_000,
-          silent: true,
+      warmUpAuthServer(true);
+      onStatusChange?.("Opening Google...");
+      await ensureGoogleSignInInitialized();
+
+      let signInResult: any;
+      try {
+        signInResult = await GoogleSignIn.signIn();
+      } catch (pickerErr: any) {
+        const pickerMsg = String(pickerErr?.message || "").toLowerCase();
+        const pickerCode = String(pickerErr?.code || "").toLowerCase();
+        const isTransientPickerError =
+          !isGoogleSignInCanceledError(pickerErr) &&
+          (pickerCode.includes("not_initialized") ||
+            pickerMsg.includes("not initialized") ||
+            pickerMsg.includes("interrupted") ||
+            pickerMsg.includes("activity") ||
+            pickerMsg.includes("temporarily"));
+
+        if (isTransientPickerError) {
+          await ensureGoogleSignInInitialized(true);
+          await new Promise((r) => setTimeout(r, 350));
+          signInResult = await GoogleSignIn.signIn();
+        } else {
+          throw pickerErr;
         }
-      );
-
-      if (!res.data?.user || !res.data?.accessToken || res.data?._queued) {
-        throw new Error("Could not verify Google account with server. Please try again.");
       }
 
-      return {
-        user: res.data.user,
-        accessToken: res.data.accessToken,
-        refreshToken: res.data.refreshToken,
-      };
-    } catch (err: any) {
-      lastError = err;
-      if (!isRetryableAuthNetworkError(err) || attempt === maxAttempts) {
-        throw err;
+      const idToken = signInResult?.idToken;
+      if (!idToken || typeof idToken !== "string") {
+        throw new Error("Google did not return an identity token. Please try again.");
       }
-      await new Promise((r) => setTimeout(r, attempt === 1 ? 1200 : 2500));
+
+      const headers = getCachedLocationHeaders();
+      const maxAttempts = 3;
+      let lastError: any = null;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (attempt === 1) {
+          onStatusChange?.("Signing in with Google...");
+        } else if (attempt === 2) {
+          onStatusChange?.("Waking up server, retrying...");
+        } else {
+          onStatusChange?.("Almost there...");
+        }
+
+        try {
+          const res = await api.post(
+            "/auth/google/native",
+            { idToken },
+            {
+              headers,
+              timeout: 45_000,
+              silent: true,
+            }
+          );
+
+          if (!res.data?.user || !res.data?.accessToken || res.data?._queued) {
+            throw new Error("Could not verify Google account with server. Please try again.");
+          }
+
+          const result: NativeGoogleAuthResult = {
+            user: res.data.user,
+            accessToken: res.data.accessToken,
+            refreshToken: res.data.refreshToken,
+          };
+
+          // Persist immediately so an OS/permission interruption before navigation cannot drop the login
+          try {
+            sessionStorage.setItem(PENDING_OAUTH_STORAGE_KEY, JSON.stringify(result));
+          } catch {}
+
+          return result;
+        } catch (err: any) {
+          lastError = err;
+          if (!isRetryableAuthNetworkError(err) || attempt === maxAttempts) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, attempt === 1 ? 1200 : 2500));
+        }
+      }
+
+      throw lastError || new Error("Google Sign-In failed. Please try again.");
+    } finally {
+      inFlightGoogleSignIn = null;
+      // Keep the permission-deferral guard active briefly while post-login navigation settles
+      setTimeout(() => {
+        oauthInProgress = false;
+      }, 1200);
     }
-  }
+  })();
 
-  throw lastError || new Error("Google Sign-In failed. Please try again.");
+  return inFlightGoogleSignIn;
 }

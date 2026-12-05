@@ -1,23 +1,81 @@
 import { Request, Response } from "express";
 import { BirthdayService } from "../services/birthday.service";
 import { sanitizeDownloadUrl } from "../utils/url";
+import {
+  MAX_ALLOWED_RELEASE_LAG,
+  computeMinSupportedVersion,
+} from "../utils/versionPolicy";
+
+const LATEST_VERSION = "4.6.0";
+const CHANGELOG_VERSIONS = ["4.6.0", "4.5.1", "4.5.0", "4.4.2", "4.4.1", "4.4.0"];
 
 export class SystemController {
+  static getVersionPolicySummary() {
+    const minSupportedVersion = computeMinSupportedVersion(
+      CHANGELOG_VERSIONS,
+      LATEST_VERSION,
+    );
+    return {
+      latestVersion: LATEST_VERSION,
+      minSupportedVersion,
+      maxAllowedLag: MAX_ALLOWED_RELEASE_LAG,
+    };
+  }
+
   static async getConfig(req: Request, res: Response) {
+    const policy = SystemController.getVersionPolicySummary();
     return res.status(200).json({
       appDownloadLink: sanitizeDownloadUrl(process.env.APP_DOWNLOAD_LINK),
       wsUrl: process.env.WS_URL || "wss://attendx-backend-fh6k.onrender.com/ws",
       mlApiUrl: process.env.ML_API_URL || "https://attendx-ml-server.onrender.com",
-      googleClientId: process.env.GOOGLE_CLIENT_ID || "729387616931-qlajf1dss2qi1cta5pvc3dos03fh4coi.apps.googleusercontent.com"
+      googleClientId: process.env.GOOGLE_CLIENT_ID || "729387616931-qlajf1dss2qi1cta5pvc3dos03fh4coi.apps.googleusercontent.com",
+      latestVersion: policy.latestVersion,
+      minSupportedVersion: policy.minSupportedVersion,
+      maxAllowedLag: policy.maxAllowedLag,
     });
   }
 
   static async getUpdateManifest(req: Request, res: Response) {
+    const policy = SystemController.getVersionPolicySummary();
     const manifest = {
       appDownloadLink: sanitizeDownloadUrl(process.env.APP_DOWNLOAD_LINK),
-      latestVersion: "4.5.1",
-      title: "Timetable Sync, Offline Integrity & Precision Hardening",
+      latestVersion: policy.latestVersion,
+      minSupportedVersion: policy.minSupportedVersion,
+      maxAllowedLag: policy.maxAllowedLag,
+      title: "Interactive Guided Tour, Dimensional Rift Popups & Sync Polish",
       changelog: [
+        {
+          "version": "4.6.0",
+          "date": "Dec 5, 2026",
+          "title": "Interactive Guided Tour, Dimensional Rift Popups & Sync Polish",
+          "sections": [
+            {
+              "title": "Release Highlights (v4.6.0)",
+              "items": [
+                {
+                  "icon": "🧭",
+                  "text": "Interactive Guided App Tour: Added an 18-step guided tour across Today, Timetable, Calendar, Semester Overview, Holidays, Settings, Peer Sync, Replay, and AttendX AI — backed by Prisma (hasTakenAppTour) with Play/Pause controls and Light/Dark navbar highlights."
+                },
+                {
+                  "icon": "⚡",
+                  "text": "Dimensional Rift Promo Popups: Introduced live AppBanner overlays with a 60fps GPU-accelerated diagonal screen-tear animation, custom artwork, and deep-link CTAs."
+                },
+                {
+                  "icon": "🔄",
+                  "text": "Peer Sync Live Confirmation & Mobile Polish: Added Redis-backed cross-server sync status polling, an animated rotating-arrow checkmark confirmation pill, clean spacing above BottomNav & AttendX AI, and responsive error wrapping."
+                },
+                {
+                  "icon": "🔔",
+                  "text": "Android Hardware Notification Clarity: Upgraded BigTextStyle headers, summary labels, collapsed single-line previews, and attachment lines across FCM and Class Reminder notifications."
+                },
+                {
+                  "icon": "🛡️",
+                  "text": "Version Gate, Cold-Start & Today Speedup: Added forced-update gating for outdated APKs, deferred heavy server warmups for instant Render /api/health responses, and parallelized Today transition-status loading."
+                }
+              ]
+            }
+          ]
+        },
         {
           "version": "4.5.1",
           "date": "Nov 30, 2026",

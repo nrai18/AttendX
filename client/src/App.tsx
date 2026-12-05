@@ -34,10 +34,18 @@ import { nativeUpdater } from "./services/updater/nativeUpdater";
 import { OfflineLabPage } from "./pages/dev/OfflineLabPage";
 import { SemesterWrapPage } from "./pages/wrap/SemesterWrapPage";
 import { WhatsNewPage } from "./pages/updates/WhatsNewPage";
+import { AppBannerOverlay } from "./components/banners/AppBannerOverlay";
+import { ProfileCompletionPrompt } from "./components/profile/ProfileCompletionPrompt";
+import { AppTourOverlay } from "./components/tour/AppTourOverlay";
+import { PeerSyncTimerPill } from "./components/sync/PeerSyncTimerPill";
 import { useAppLockStore } from "./stores/appLockStore";
 import { PasscodeLockOverlay } from "./components/security/PasscodeLockOverlay";
 import { PermissionService } from "./services/PermissionService";
 import { PermissionPromptModal } from "./components/permissions/PermissionPromptModal";
+import {
+  consumePendingNativeAuthResult,
+  isOAuthInProgress,
+} from "./utils/nativeGoogleAuth";
 
 // Protected Route Guard Component
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
@@ -331,6 +339,7 @@ export function App() {
       progress,
       errorMessage,
       isSheetOpen,
+      isForced: isForcedUpdate,
       startDownload,
       cancelDownload,
       triggerInstall,
@@ -659,10 +668,23 @@ export function App() {
   const startupPermAuditRanRef = useRef(false);
 
   useEffect(() => {
-    const openHandler = () => setIsPermPromptOpen(true);
+    const openHandler = () => {
+      if (!isOAuthInProgress()) {
+        setIsPermPromptOpen(true);
+      }
+    };
     window.addEventListener("attendx-open-permissions-modal", openHandler);
     return () => window.removeEventListener("attendx-open-permissions-modal", openHandler);
   }, []);
+
+  // Recover any completed OAuth session that was interrupted before navigation
+  useEffect(() => {
+    if (!hydrated || isAuthenticated) return;
+    const pending = consumePendingNativeAuthResult();
+    if (pending) {
+      useAuthStore.getState().setAuth(pending.user, pending.accessToken, pending.refreshToken);
+    }
+  }, [hydrated, isAuthenticated]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) {
@@ -672,15 +694,30 @@ export function App() {
     if (!splashFinished || !hydrated || !isAuthenticated || startupPermAuditRanRef.current) {
       return;
     }
+    // Never interrupt an active OAuth login/navigation with permission prompts
+    if (isOAuthInProgress()) {
+      const retryTimer = setTimeout(() => {
+        if (!isOAuthInProgress() && !startupPermAuditRanRef.current) {
+          startupPermAuditRanRef.current = true;
+          PermissionService.runStartupPermissionAudit()
+            .then(({ hasMissing }) => {
+              if (hasMissing) setIsPermPromptOpen(true);
+            })
+            .catch(() => {});
+        }
+      }, 1500);
+      return () => clearTimeout(retryTimer);
+    }
     startupPermAuditRanRef.current = true;
     const timer = setTimeout(async () => {
+      if (isOAuthInProgress()) return;
       try {
         const { hasMissing } = await PermissionService.runStartupPermissionAudit();
-        if (hasMissing) {
+        if (hasMissing && !isOAuthInProgress()) {
           setIsPermPromptOpen(true);
         }
       } catch {}
-    }, 650);
+    }, 900);
     return () => clearTimeout(timer);
   }, [splashFinished, hydrated, isAuthenticated]);
 
@@ -729,31 +766,94 @@ export function App() {
         theme={theme as any}
         duration={2500}
         visibleToasts={2}
+        offset={16}
+        mobileOffset={{
+          top: "calc(env(safe-area-inset-top, 0px) + 12px)",
+          left: 16,
+          right: 16,
+        }}
         toastOptions={{
-          className: "rounded-xl border border-border shadow-lg mt-4 md:mt-0",
+          className: "rounded-2xl border border-border shadow-lg px-4 py-3 leading-snug break-words",
         }}
       />
-      {nativeUpdater.isAvailable() && (
-        <NativeUpdateSheet
-          isOpen={isSheetOpen}
-          onClose={dismiss}
-          updateInfo={updateInfo}
-          phase={phase}
-          progress={progress}
-          errorMessage={errorMessage}
-          onStartDownload={startDownload}
-          onCancelDownload={cancelDownload}
-          onInstall={triggerInstall}
-          onSnooze={snooze}
-        />
-      )}
-      {splashFinished && (
-        <BrowserRouter>
-          <DeepLinkHandler />
-          <NotificationRouteHandler />
-          <PostUpdateWhatsNewRedirect />
-          <HardwareBackButtonHandler />
-          <Routes>
+      {(() => {
+        const previewMode =
+          typeof window !== "undefined" &&
+          (import.meta.env.DEV || window.location.hostname === "localhost")
+            ? new URLSearchParams(window.location.search).get("previewUpdate")
+            : null;
+        const isLocalPreview = previewMode !== null;
+        const previewForced = isLocalPreview && previewMode === "forced";
+        const effectiveForced = isForcedUpdate || previewForced;
+        if (typeof window !== "undefined") {
+          (window as any).__ATTENDX_FORCED_UPDATE__ = effectiveForced;
+        }
+
+        const previewInfo = isLocalPreview
+          ? {
+              tag: "v4.6.0",
+              versionName: "4.6.0",
+              versionCode: 460,
+              installedVersionName: "4.3.0",
+              installedVersionCode: 430,
+              apkSizeMb: "14.2",
+              apkUrl: "https://github.com/nrai18/AttendX/releases/latest/download/AttendX.apk",
+              releaseNotes: "",
+              changelogMarkdown:
+                "### New Features\n- **Required Update Gate:** Blocks outdated builds (>= 2 versions behind) until updated.\n- **Peer Sync Animated Confirmation:** Rotating sync arrows with spring checkmark.\n- **Light & Dark Theme Polish:** Crisp high-contrast surfaces across mobile and tablet.",
+              isForced: previewForced,
+            }
+          : null;
+
+        return (
+          <>
+            {nativeUpdater.isAvailable() ? (
+              <NativeUpdateSheet
+                isOpen={isSheetOpen}
+                onClose={dismiss}
+                updateInfo={updateInfo}
+                phase={phase}
+                progress={progress}
+                errorMessage={errorMessage}
+                onStartDownload={startDownload}
+                onCancelDownload={cancelDownload}
+                onInstall={triggerInstall}
+                onSnooze={snooze}
+                isForced={isForcedUpdate}
+              />
+            ) : isLocalPreview && previewInfo ? (
+              <NativeUpdateSheet
+                isOpen={true}
+                onClose={() => {
+                  if (!effectiveForced) {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete("previewUpdate");
+                    window.history.replaceState({}, "", url.toString());
+                    window.location.reload();
+                  }
+                }}
+                updateInfo={previewInfo as any}
+                phase="idle"
+                progress={null}
+                errorMessage={null}
+                onStartDownload={() => {}}
+                onInstall={() => {}}
+                onSnooze={() => {}}
+                isForced={effectiveForced}
+              />
+            ) : null}
+
+            {splashFinished && (
+              <BrowserRouter>
+                <DeepLinkHandler />
+                <NotificationRouteHandler />
+                <PostUpdateWhatsNewRedirect />
+                <HardwareBackButtonHandler />
+                <AppBannerOverlay disabled={effectiveForced} />
+                <ProfileCompletionPrompt disabled={effectiveForced} />
+                <AppTourOverlay disabled={effectiveForced} />
+                {!effectiveForced && <PeerSyncTimerPill />}
+                <Routes>
             {/* Public Landing Page */}
             <Route path="/" element={<RootRoute />} />
             <Route path="/download" element={<DownloadRedirect />} />
@@ -826,7 +926,10 @@ export function App() {
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </BrowserRouter>
-      )}
+            )}
+          </>
+        );
+      })()}
     </ErrorBoundary>
   );
 }

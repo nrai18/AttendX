@@ -11,7 +11,7 @@ interface AppDownloadBannerProps {
 
 export const AppDownloadBanner: React.FC<AppDownloadBannerProps> = ({
   downloadUrl,
-  version = "v4.5.1",
+  version = "v4.6.0",
   onWebClick,
 }) => {
   // Generate crisp vector path for the QR code

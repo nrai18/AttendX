@@ -6,7 +6,10 @@ import { Preferences } from "@capacitor/preferences"; // FE-H06 FIX: Import Capa
 interface SyncState {
   activeCode: string;
   expiresAt: number | null;
+  totalDurationSeconds: number;
+  pillDismissed: boolean;
   setActiveCode: (code: string, expiresInSeconds: number) => void;
+  dismissPill: () => void;
   clearActiveCode: () => void;
 }
 
@@ -17,12 +20,23 @@ export const useSyncStore = create<SyncState>()(
     (set) => ({
       activeCode: "",
       expiresAt: null,
+      totalDurationSeconds: 300,
+      pillDismissed: false,
       setActiveCode: (code, expiresInSeconds) =>
         set({
           activeCode: code,
           expiresAt: Date.now() + expiresInSeconds * 1000,
+          totalDurationSeconds: Math.max(1, expiresInSeconds),
+          pillDismissed: false,
         }),
-      clearActiveCode: () => set({ activeCode: "", expiresAt: null }),
+      dismissPill: () => set({ pillDismissed: true }),
+      clearActiveCode: () =>
+        set({
+          activeCode: "",
+          expiresAt: null,
+          totalDurationSeconds: 300,
+          pillDismissed: false,
+        }),
     }),
     {
       name: "attendx-sync-storage",

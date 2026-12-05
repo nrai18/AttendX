@@ -2,11 +2,14 @@ import crypto from 'crypto';
 import { Response, Request } from "express";
 import { AuthenticatedRequest } from "../middleware/authenticate";
 import { prisma } from "../lib/prisma";
+import { redisClient } from "../lib/redis";
 import { TransferService } from "../services/transfer.service";
 import { PushNotificationService } from "../services/push_notification.service";
 
 // In-memory cache to deduplicate rapid confirm-sync calls within a 2-minute window
 const confirmedSyncTokens = new Map<string, number>();
+// In-memory cache of recently redeemed transfer codes so sender status polling sees "synced"
+const redeemedTransferCodes = new Map<string, { redeemedAt: number; retrieverName: string | null }>();
 
 function sanitizeAvatarUrl(url?: string | null, seedName?: string): string {
   if (url && typeof url === "string" && url.trim().length > 0) {
@@ -134,6 +137,7 @@ export class TransferController {
         // Opaque token for confirm-sync: base64(senderUserId|retrieverName|retrieverAvatarUrl)
         _syncToken: Buffer.from(
           JSON.stringify({
+            code,
             senderUserId: transfer.senderUserId,
             retrieverName: retriever?.name ?? null,
             retrieverEmail: retriever?.email ?? null,
@@ -176,10 +180,29 @@ export class TransferController {
         return res.status(400).json({ message: "Invalid _syncToken." });
       }
 
-      const { senderUserId, retrieverName, retrieverEmail, retrieverAvatarUrl } = parsed;
+      const { code, senderUserId, retrieverName, retrieverEmail, retrieverAvatarUrl } = parsed;
 
       if (!senderUserId) {
         return res.status(400).json({ message: "Malformed _syncToken." });
+      }
+
+      // Single-use enforcement: delete the transfer code once synced and record redemption in Redis + memory
+      if (code && typeof code === "string") {
+        for (const [k, v] of redeemedTransferCodes.entries()) {
+          if (now - v.redeemedAt > 15 * 60_000) redeemedTransferCodes.delete(k);
+        }
+        redeemedTransferCodes.set(code, { redeemedAt: now, retrieverName: retrieverName ?? null });
+        if (redisClient.status === "ready" || redisClient.status === "connect") {
+          redisClient
+            .set(
+              `peer_sync_redeemed:${code}`,
+              JSON.stringify({ retrieverName: retrieverName ?? null }),
+              "EX",
+              900
+            )
+            .catch(() => {});
+        }
+        prisma.shareTransfer.deleteMany({ where: { code, senderUserId } }).catch(() => {});
       }
 
       const safeAvatar = sanitizeAvatarUrl(retrieverAvatarUrl, retrieverName);
@@ -205,6 +228,61 @@ export class TransferController {
     } catch (error) {
       console.error("[ConfirmSync] Error:", error);
       return res.status(500).json({ message: "Failed to send sync confirmation." });
+    }
+  }
+
+  // GET /api/transfer/status/:code
+  static async getTransferStatus(req: AuthenticatedRequest, res: Response) {
+    const { code } = req.params;
+    const userId = req.user!.userId;
+
+    if (!code || typeof code !== "string" || code.length !== 6) {
+      return res.status(400).json({ status: "expired" });
+    }
+
+    try {
+      const redeemed = redeemedTransferCodes.get(code);
+      if (redeemed) {
+        return res.status(200).json({
+          status: "synced",
+          retrieverName: redeemed.retrieverName,
+        });
+      }
+
+      if (redisClient.status === "ready" || redisClient.status === "connect") {
+        try {
+          const cached = await redisClient.get(`peer_sync_redeemed:${code}`);
+          if (cached) {
+            const parsedRedeem = JSON.parse(cached);
+            return res.status(200).json({
+              status: "synced",
+              retrieverName: parsedRedeem?.retrieverName ?? null,
+            });
+          }
+        } catch {}
+      }
+
+      const transfer = await prisma.shareTransfer.findFirst({
+        where: { code, senderUserId: userId },
+        select: { expiresAt: true },
+      });
+
+      if (!transfer || transfer.expiresAt <= new Date()) {
+        if (transfer) {
+          prisma.shareTransfer.delete({ where: { code } }).catch(() => {});
+        }
+        return res.status(200).json({ status: "expired" });
+      }
+
+      const expiresIn = Math.max(0, Math.floor((transfer.expiresAt.getTime() - Date.now()) / 1000));
+      return res.status(200).json({
+        status: "active",
+        expiresAt: transfer.expiresAt.getTime(),
+        expiresIn,
+      });
+    } catch (error) {
+      console.error("[TransferStatus] Error:", error);
+      return res.status(500).json({ status: "error" });
     }
   }
 

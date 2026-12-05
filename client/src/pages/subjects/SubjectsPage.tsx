@@ -1978,6 +1978,7 @@ export const SubjectsPage = () => {
             </div>
           </div>
           <div
+            data-tour="subjects-forecast-btn"
             onClick={() => navigate("/predictive")}
             className="bg-white/60 dark:bg-black/30 backdrop-blur-md border border-white/60 dark:border-white/10 hover:border-white/80 dark:hover:border-white/40 rounded-xl p-3 flex items-center gap-3 cursor-pointer transition-all active:scale-[0.98]"
           >

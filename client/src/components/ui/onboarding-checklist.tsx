@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronUp, ChevronRight, Check, X, Sparkles } from 'lucide-react';
+import { ChevronUp, ChevronRight, Check, X, Sparkles, Compass } from 'lucide-react';
+import { useTourStore } from '../../stores/tourStore';
 
 interface Step {
   id: number;
@@ -201,8 +202,20 @@ export const OnboardingChecklist: React.FC<ChecklistProps> = ({
                     </div>
                   )})}
 
-                  {onDismiss && (
-                    <div className="pt-2 pb-1 px-2 border-t border-[#E9E8EF] dark:border-white/5 flex justify-end">
+                  <div className="pt-2 pb-1 px-2 border-t border-[#E9E8EF] dark:border-white/5 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsExpanded(false);
+                        useTourStore.getState().startTour("onboarding");
+                      }}
+                      className="text-[11px] font-bold text-emerald-600 dark:text-[#80ED99] hover:underline inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                    >
+                      <Compass size={13} />
+                      <span>Take Guided Tour</span>
+                    </button>
+                    {onDismiss && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -213,8 +226,8 @@ export const OnboardingChecklist: React.FC<ChecklistProps> = ({
                       >
                         Dismiss checklist
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </motion.div>
             )}

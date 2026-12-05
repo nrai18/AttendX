@@ -20,6 +20,9 @@ export interface User {
   birthday?: string;
   googleId?: string;
   hasPassword?: boolean;
+  onboardingDismissed?: boolean;
+  hasTakenAppTour?: boolean;
+  createdAt?: string;
 }
 
 interface AuthState {
@@ -72,6 +75,7 @@ export const useAuthStore = create<AuthState>()(
         // but the PATCH /users/me call fails because the user isn't authenticated yet.
         // Now that we are authenticated, we retry that sync immediately.
         try {
+          localStorage.setItem('attendx_has_logged_in_before', 'true');
           localStorage.removeItem('attendx_synced_fcm_token');
         } catch {}
         import('./attendanceStore').then(({ useAttendanceStore }) => {
@@ -123,6 +127,7 @@ export const useAuthStore = create<AuthState>()(
         import('./notificationStore').then(({ useNotificationStore }) => useNotificationStore.getState().resetConfig()).catch(() => {});
         import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
         import('./appLockStore').then(({ useAppLockStore }) => useAppLockStore.getState().disablePasscode()).catch(() => {});
+        import('./tourStore').then(({ useTourStore }) => useTourStore.setState({ isEntryOpen: false, isTourActive: false, stepIndex: 0 })).catch(() => {});
         import('../utils/avatarCache').then(({ clearCachedAvatars }) => clearCachedAvatars()).catch(() => {});
         import('../utils/nativeGoogleAuth').then(({ signOutGoogleNative }) => signOutGoogleNative()).catch(() => {});
         if (wasAuthenticated) {
@@ -141,8 +146,13 @@ export const useAuthStore = create<AuthState>()(
           'onboarding_voice_mode',
           'onboarding_predictive',
           'onboarding_peer_sync',
+          'onboarding_classroom',
+          'onboarding_sound_effects',
+          'attendx_sound_effects_configured',
           'onboarding_dismissed',
           'attendx_synced_fcm_token',
+          'attendx_seen_banners_v1',
+          'attendx_profile_prompt_later_at',
           'attendx_pending_mute_request',
           'attendx_cached_linked_devices',
           'attendx_stored_documents_cache',

@@ -213,13 +213,17 @@ public class RingerAlarmReceiver extends BroadcastReceiver {
         } catch (Exception ignored) {}
 
         Bitmap largeIcon = BitmapFactory.decodeResource(context.getResources(), R.drawable.attendx_notification_icon);
+        String collapsedText = (autoMutedNow ? (body + " · Auto-DND On") : body).replaceAll("\\s+", " ").trim();
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_attendx)
             .setLargeIcon(largeIcon)
             .setContentTitle(title)
-            .setContentText(autoMutedNow ? (body + " · Auto-DND On") : body)
+            .setContentText(collapsedText)
             .setSubText(summaryText)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(largeBody))
+            .setStyle(new NotificationCompat.BigTextStyle()
+                .setBigContentTitle(title)
+                .setSummaryText(summaryText)
+                .bigText(largeBody))
             .setColor(0xFF6366F1)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
