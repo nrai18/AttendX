@@ -22,9 +22,12 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
   const navigate = useNavigate();
   const location = useLocation();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const hydrated = useAuthStore((s) => s._hasHydrated);
   const user = useAuthStore((s) => s.user);
+  const versionGateCleared = useOverlayQueueStore((s) => s.versionGateCleared);
   const profileResolved = useOverlayQueueStore((s) => s.profileResolved);
   const activeOverlay = useOverlayQueueStore((s) => s.activeOverlay);
+  const releaseOverlay = useOverlayQueueStore((s) => s.releaseOverlay);
   const markTourResolved = useOverlayQueueStore((s) => s.markTourResolved);
   const {
     isEntryOpen,
@@ -47,10 +50,11 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
   const currentStep = APP_TOUR_STEPS[stepIndex];
   const currentDurationMs = currentStep?.durationMs ?? 4200;
 
-  // Auto-prompt tour (Priority 2: strictly AFTER Personal Details is resolved)
+  // Auto-prompt tour (Priority 2: strictly AFTER Version Gate (0) and Personal Details (1) settle)
   useEffect(() => {
-    if (!isAuthenticated || disabled) {
-      if (isAuthenticated && disabled) markTourResolved(true);
+    if (!hydrated || !isAuthenticated) return;
+    if (disabled || !versionGateCleared) {
+      releaseOverlay("tour");
       return;
     }
     const p = location.pathname;
@@ -64,6 +68,8 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
     ) {
       return;
     }
+    // Never mark tour resolved while the entry prompt or any tour step (1..18) is open
+    if (isEntryOpen || isTourActive) return;
     if (!profileResolved || (activeOverlay && activeOverlay !== "tour")) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       markTourResolved(true);
@@ -73,6 +79,8 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
     let cancelled = false;
     const t = window.setTimeout(async () => {
       if (cancelled) return;
+      const latestTour = useTourStore.getState();
+      if (latestTour.isEntryOpen || latestTour.isTourActive) return;
       if (user?.hasTakenAppTour === true) {
         markTourResolved(true);
         return;
@@ -91,6 +99,8 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
           timeout: 6000,
         } as any);
         if (cancelled) return;
+        const freshTour = useTourStore.getState();
+        if (freshTour.isEntryOpen || freshTour.isTourActive) return;
         const taken = Boolean(res.data?.hasTakenAppTour);
         const latestAuth = useAuthStore.getState();
         if (latestAuth.user) {
@@ -111,13 +121,18 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
       window.clearTimeout(t);
     };
   }, [
+    hydrated,
     isAuthenticated,
     user?.hasTakenAppTour,
     disabled,
+    versionGateCleared,
+    isEntryOpen,
+    isTourActive,
     location.pathname,
     maybePromptTour,
     profileResolved,
     activeOverlay,
+    releaseOverlay,
     markTourResolved,
   ]);
 
@@ -320,7 +335,7 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
     return () => unregister();
   }, [disabled, isEntryOpen, isTourActive, endTour]);
 
-  if (disabled || typeof document === "undefined") return null;
+  if (disabled || !versionGateCleared || typeof document === "undefined") return null;
 
   const currentVersion = getCurrentAppVersion();
 

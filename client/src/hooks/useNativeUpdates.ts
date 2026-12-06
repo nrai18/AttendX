@@ -42,7 +42,7 @@ export function useNativeUpdates() {
       const res = await UpdateManager.checkForUpdates(manual);
       if (res.channel === "native-apk" && res.nativeInfo) {
         setUpdateInfo(res.nativeInfo);
-        if (res.nativeInfo.isForced) setIsForcedUpdate(true);
+        setIsForcedUpdate(Boolean(res.nativeInfo.isForced));
         const currentPhase = UpdateManager.getPhase();
         setPhase(currentPhase);
         setVerifiedPath(UpdateManager.getVerifiedFilePath());
@@ -55,6 +55,9 @@ export function useNativeUpdates() {
           setIsSheetOpen(true);
         }
       } else {
+        if (res.status === "up-to-date") {
+          setIsForcedUpdate(false);
+        }
         setPhase(res.status === "up-to-date" ? "up-to-date" : (manual ? "error" : "idle"));
       }
     } catch (e: any) {
@@ -74,8 +77,10 @@ export function useNativeUpdates() {
       setErrorMessage(null);
       setVerifiedPath(null);
       setProgress(null);
+      setHasCheckedInitial(!nativeUpdater.isAvailable());
       return;
     }
+    setHasCheckedInitial(!nativeUpdater.isAvailable());
     checkUpdates(false);
   }, [checkUpdates, isAuthenticated]);
 

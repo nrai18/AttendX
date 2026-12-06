@@ -1,18 +1,20 @@
 import { isFirebaseInitialized } from '../lib/firebase';
 import { getMessaging } from 'firebase-admin/messaging';
 import { prisma } from '../lib/prisma';
+import { normalizeAdminImageUrl } from '../config/admin';
+
+export interface BroadcastFilterOptions {
+  targetCondition?: 'all' | 'missing_birthday' | 'missing_password' | 'self_test' | 'custom_list';
+  adminUserId?: string;
+  includeUserIds?: string[];
+  includeEmails?: string[];
+  excludeUserIds?: string[];
+  excludeEmails?: string[];
+}
 
 export class PushNotificationService {
-  private static sanitizeImageUrl(imageUrl?: string): string | undefined {
-    let safeImageUrl = imageUrl ? imageUrl.trim() : undefined;
-    if (safeImageUrl) {
-      if (safeImageUrl.includes('/svg?')) {
-        safeImageUrl = safeImageUrl.replace('/svg?', '/png?');
-      } else if (safeImageUrl.endsWith('.svg')) {
-        safeImageUrl = safeImageUrl.replace(/\.svg$/, '.png');
-      }
-    }
-    return safeImageUrl;
+  private static sanitizeImageUrl(imageUrl?: string, publicOrigin?: string): string | undefined {
+    return normalizeAdminImageUrl(imageUrl, { forFcm: true, publicOrigin });
   }
 
   private static serializeData(data?: any, safeImageUrl?: string): Record<string, string> {
@@ -259,6 +261,187 @@ export class PushNotificationService {
       console.error("[PushNotification] Targeted Broadcast failed:", error);
       return false;
     }
+  }
+
+  /**
+   * Resolves target users, exception exclusions, and deduplicated active FCM tokens
+   * so admin dry-run previews and live broadcasts use the exact same resolution logic.
+   */
+  static async resolveBroadcastRecipients(filters: BroadcastFilterOptions = {}) {
+    const condition = filters.targetCondition || 'all';
+    const includeEmails = (filters.includeEmails || [])
+      .map((e) => String(e).trim().toLowerCase())
+      .filter(Boolean);
+    const includeUserIds = (filters.includeUserIds || [])
+      .map((id) => String(id).trim())
+      .filter(Boolean);
+    const excludeEmails = (filters.excludeEmails || [])
+      .map((e) => String(e).trim().toLowerCase())
+      .filter(Boolean);
+    const excludeUserIds = new Set(
+      (filters.excludeUserIds || []).map((id) => String(id).trim()).filter(Boolean)
+    );
+
+    const where: any = { deletedAt: null };
+    if (condition === 'missing_birthday') {
+      where.birthday = null;
+    } else if (condition === 'missing_password') {
+      where.passwordHash = null;
+    } else if (condition === 'self_test') {
+      where.id = filters.adminUserId || '__none__';
+    } else if (condition === 'custom_list') {
+      const orClauses: any[] = [];
+      if (includeUserIds.length > 0) orClauses.push({ id: { in: includeUserIds } });
+      if (includeEmails.length > 0) {
+        orClauses.push({ email: { in: includeEmails, mode: 'insensitive' } });
+      }
+      if (orClauses.length === 0) {
+        return {
+          totalMatchedUsers: 0,
+          excludedUsersCount: 0,
+          excludedUsers: [] as Array<{ id: string; name: string; email: string }>,
+          eligibleUsersCount: 0,
+          pushReadyUsersCount: 0,
+          targetTokenCount: 0,
+          tokens: [] as string[],
+          sampleRecipients: [] as Array<{ id: string; name: string; email: string }>,
+        };
+      }
+      where.OR = orClauses;
+    }
+
+    const matchedUsers = await prisma.user.findMany({
+      where,
+      select: { id: true, name: true, email: true },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const excludeEmailSet = new Set(excludeEmails);
+    const excludedUsers: Array<{ id: string; name: string; email: string }> = [];
+    const eligibleUsers: Array<{ id: string; name: string; email: string }> = [];
+
+    for (const u of matchedUsers) {
+      const isExcluded =
+        condition !== 'self_test' &&
+        (excludeUserIds.has(u.id) || excludeEmailSet.has(u.email.toLowerCase()));
+      if (isExcluded) {
+        excludedUsers.push({ id: u.id, name: u.name, email: u.email });
+      } else {
+        eligibleUsers.push({ id: u.id, name: u.name, email: u.email });
+      }
+    }
+
+    const eligibleIds = eligibleUsers.map((u) => u.id);
+    const sessions = eligibleIds.length > 0
+      ? await prisma.refreshToken.findMany({
+          where: {
+            userId: { in: eligibleIds },
+            fcmToken: { not: null },
+            expiresAt: { gt: new Date() },
+          },
+          select: { fcmToken: true, userId: true },
+        })
+      : [];
+
+    const pushReadyUserSet = new Set<string>();
+    const tokenSet = new Set<string>();
+    for (const s of sessions) {
+      const tok = (s.fcmToken || '').trim();
+      if (tok) {
+        tokenSet.add(tok);
+        pushReadyUserSet.add(s.userId);
+      }
+    }
+
+    const pushEligibleSamples = eligibleUsers
+      .filter((u) => pushReadyUserSet.has(u.id))
+      .slice(0, 12);
+
+    return {
+      totalMatchedUsers: matchedUsers.length,
+      excludedUsersCount: excludedUsers.length,
+      excludedUsers,
+      eligibleUsersCount: eligibleUsers.length,
+      pushReadyUsersCount: pushReadyUserSet.size,
+      targetTokenCount: tokenSet.size,
+      tokens: Array.from(tokenSet),
+      sampleRecipients: pushEligibleSamples,
+    };
+  }
+
+  /**
+   * Dispatches a filtered FCM broadcast with normalized imageUrl, deep-link route, and exclusion list.
+   */
+  static async broadcastFiltered(params: {
+    title: string;
+    body: string;
+    imageUrl?: string;
+    publicOrigin?: string;
+    route?: string;
+    data?: Record<string, any>;
+    filters?: BroadcastFilterOptions;
+  }) {
+    if (!isFirebaseInitialized) {
+      throw new Error('Firebase Admin SDK is not initialized on this server.');
+    }
+
+    const resolution = await this.resolveBroadcastRecipients(params.filters);
+    const safeImageUrl = this.sanitizeImageUrl(params.imageUrl, params.publicOrigin);
+    const trimmedRoute = params.route ? String(params.route).trim() : '';
+
+    if (resolution.tokens.length === 0) {
+      return {
+        ...resolution,
+        successCount: 0,
+        failureCount: 0,
+        resolvedImageUrl: safeImageUrl || null,
+        resolvedRoute: trimmedRoute || null,
+      };
+    }
+
+    const mergedData: Record<string, any> = {
+      type: 'broadcast',
+      ...(params.data || {}),
+      ...(trimmedRoute ? { route: trimmedRoute, url: trimmedRoute } : {}),
+    };
+    const stringifiedData = this.serializeData(mergedData, safeImageUrl);
+    const notificationPayload: any = {
+      title: params.title,
+      body: params.body,
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    };
+    const uniqueTag = `${mergedData.type || 'broadcast'}_${Date.now()}`;
+    const androidPayload = this.buildAndroidNotificationPayload(
+      params.title,
+      params.body,
+      uniqueTag,
+      safeImageUrl,
+    );
+
+    const BATCH_SIZE = 500;
+    let successCount = 0;
+    let failureCount = 0;
+
+    for (let i = 0; i < resolution.tokens.length; i += BATCH_SIZE) {
+      const batch = resolution.tokens.slice(i, i + BATCH_SIZE);
+      const response = await getMessaging().sendEachForMulticast({
+        tokens: batch,
+        notification: notificationPayload,
+        android: androidPayload,
+        data: stringifiedData,
+      });
+      successCount += response.successCount;
+      failureCount += response.failureCount;
+      await this.purgeFailedTokens(batch, response);
+    }
+
+    return {
+      ...resolution,
+      successCount,
+      failureCount,
+      resolvedImageUrl: safeImageUrl || null,
+      resolvedRoute: trimmedRoute || null,
+    };
   }
 
   /**

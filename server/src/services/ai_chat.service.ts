@@ -1,5 +1,6 @@
 import { CustomMlCopilotService, CopilotContext, CopilotResponse } from "./custom_ml_copilot.service";
 import { prisma } from "../lib/prisma";
+import { maskEmail } from "../utils/logSanitizer";
 
 export interface MasterPromptPayload {
   text: string;
@@ -435,8 +436,7 @@ ${formattedHistory}
 
     console.info(`\n============================ [AIChat:Request] ============================`);
     console.info(`[AIChat:Request] Timestamp: ${new Date().toISOString()}`);
-    console.info(`[AIChat:Request] User Question: "${text}"`);
-    console.info(`[AIChat:Request] User Profile: Name="${copilotContext.userName}", ID="${copilotContext.userId}", Email="${copilotContext.userEmail || 'Not passed'}"`);
+    console.info(`[AIChat:Request] User Profile: ID="${copilotContext.userId}", Email="${maskEmail(copilotContext.userEmail)}"`);
     console.info(`[AIChat:Request] Screen Context: Route="${copilotContext.currentRoute}", ActiveSem="${copilotContext.activeSemesterId || 'None'}", SemName="${copilotContext.semesterName || 'None'}"`);
     console.info(`[AIChat:Request] Attendance Context: ${copilotContext.overallPercentage}% (${copilotContext.totalAttended}/${copilotContext.totalClasses} classes), Target: ${copilotContext.targetPercentage}%`);
     console.info(`[AIChat:Request] Enriched Context: ${copilotContext.subjects?.length || 0} subjects | ${copilotContext.calendarEvents?.length || 0} events | ${copilotContext.historyLogs?.length || 0} logs | History: ${copilotContext.history?.length || 0} turns`);

@@ -12,9 +12,11 @@ import {
   Loader2,
   BarChart3,
   HelpCircle,
+  ShieldCheck,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
+import { useAdminStore, isRootAdminAccount } from "../../stores/adminStore";
 import { useLocalAvatar } from "../../utils/avatarCache";
 import { cn } from "../../lib/utils";
 import { hapticSelection, hapticWarning } from "../../utils/haptics";
@@ -31,12 +33,21 @@ const navItems = [
 
 export const Sidebar: React.FC = () => {
   const user = useAuthStore((state) => state.user);
+  const adminMode = useAdminStore((s) => s.mode);
+  const adminToken = useAdminStore((s) => s.adminToken);
+  const showAdminLink =
+    adminMode === "admin" &&
+    Boolean(adminToken) &&
+    isRootAdminAccount(user);
+  const visibleNavItems = showAdminLink
+    ? [...navItems, { label: "Admin Console", path: "/admin", icon: ShieldCheck }]
+    : navItems;
   const localAvatarUrl = useLocalAvatar(user?.id, user?.avatarUrl);
   const logout = useAuthStore((state) => state.logout);
   const location = useLocation();
   const isReports = location.pathname.startsWith("/report");
   const isSemester = location.pathname.startsWith("/semester");
-  const isSettings = location.pathname.startsWith("/settings");
+  const isSettings = location.pathname.startsWith("/settings") || location.pathname.startsWith("/admin");
   const isToday = location.pathname.startsWith("/today");
   const isTimetable = location.pathname.startsWith("/timetable");
   const isPredictive = location.pathname.startsWith("/predictive");
@@ -90,7 +101,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Navigation Links */}
       <nav className="flex-1 space-y-1">
-        {navItems.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink

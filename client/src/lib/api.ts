@@ -325,6 +325,16 @@ api.interceptors.request.use(
           } else if (!isNetworkError && !isOfflineNow) {
             useAuthStore.getState().logout(false, { redirectTo: "/login?retry=1" });
             token = null;
+          } else {
+            return Promise.reject(
+              new axios.AxiosError(
+                error?.message || "Transient refresh error",
+                error?.code || "ERR_NETWORK",
+                config,
+                error?.request,
+                error?.response,
+              ),
+            );
           }
         } finally {
           isRefreshing = false;
@@ -334,8 +344,20 @@ api.interceptors.request.use(
           token = await new Promise<string>((resolve, reject) => {
             failedQueue.push({ resolve, reject });
           });
-        } catch {
-          token = getAuthEpoch() !== requestEpoch ? useAuthStore.getState().accessToken : useAuthStore.getState().accessToken;
+        } catch (queueErr: any) {
+          if (getAuthEpoch() !== requestEpoch) {
+            token = useAuthStore.getState().accessToken;
+          } else {
+            return Promise.reject(
+              new axios.AxiosError(
+                queueErr?.message || "Transient refresh error",
+                queueErr?.code || "ERR_NETWORK",
+                config,
+                queueErr?.request,
+                queueErr?.response,
+              ),
+            );
+          }
         }
       }
     }
@@ -405,9 +427,16 @@ api.interceptors.response.use(
 
     const originalRequest = error.config;
 
-    // Avoid infinite loop on auth endpoints or background logout cleanup requests
+    const authSnapshot = useAuthStore.getState();
+    const hasActiveAuthSession = Boolean(
+      authSnapshot.isAuthenticated &&
+        (authSnapshot.accessToken || authSnapshot.refreshToken),
+    );
+
+    // Avoid infinite loop on auth endpoints, background logout cleanup, or unauthenticated warmup calls
     if (
       error.response?.status === 401 &&
+      hasActiveAuthSession &&
       !originalRequest._retry &&
       !(originalRequest as any)._skipAuthRefresh &&
       !originalRequest.url?.includes("/auth/") &&

@@ -50,7 +50,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isReports = location.pathname.startsWith("/report");
   const isSemester = location.pathname.startsWith("/semester");
   const isSubjects = location.pathname === "/subjects" || location.pathname.startsWith("/subjects/");
-  const isSettings = location.pathname.startsWith("/settings");
+  const isSettings = location.pathname.startsWith("/settings") || location.pathname.startsWith("/admin");
   const isToday = location.pathname.startsWith("/today");
   const isTimetable = location.pathname.startsWith("/timetable");
   const isPredictive = location.pathname.startsWith("/predictive");

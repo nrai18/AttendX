@@ -36,19 +36,46 @@ export class UpdateManager {
       return { channel: "none", status: "ineligible" };
     }
 
-    // 1. Prioritize Native APK Check
-    const { info: nativeInfo, status } = await GitHubUpdater.checkForNativeUpdateWithStatus(force);
+    // 1. Check GitHub native APK release and server minSupportedVersion policy in parallel
+    const [ghRes, cfgSettled, appInfoSettled] = await Promise.all([
+      GitHubUpdater.checkForNativeUpdateWithStatus(force),
+      api.get("/system/config", { silent: true, skipToast: true, timeout: 4000 } as any).catch(() => null),
+      nativeUpdater.getAppInfo().catch(() => null),
+    ]);
+
+    let nativeInfo = ghRes.info;
+    const status = ghRes.status;
+    const minSupportedVersion = cfgSettled?.data?.minSupportedVersion
+      ? String(cfgSettled.data.minSupportedVersion)
+      : undefined;
+    const installedVersionName =
+      nativeInfo?.installedVersionName || appInfoSettled?.versionName || "";
+
+    const isForcedByPolicy = Boolean(
+      minSupportedVersion &&
+        installedVersionName &&
+        compareSemverStr(installedVersionName, minSupportedVersion) < 0,
+    );
+
+    if (!nativeInfo && isForcedByPolicy && appInfoSettled) {
+      const latestVer = String(cfgSettled?.data?.latestVersion || minSupportedVersion || "4.6.0").replace(/^v/i, "");
+      nativeInfo = {
+        tag: `v${latestVer}`,
+        versionName: latestVer,
+        releaseTitle: `Required Update v${latestVer}`,
+        changelogMarkdown:
+          "This version of AttendX has expired and is no longer supported. Please install the latest release to continue.",
+        publishedAt: new Date().toISOString(),
+        apkUrl: "https://github.com/nrai18/AttendX/releases/latest/download/AttendX.apk",
+        apkSizeMb: 28.5,
+        installedVersionCode: Number(appInfoSettled.versionCode || 0),
+        installedVersionName,
+        isForced: true,
+        minSupportedVersion,
+      };
+    }
 
     if (nativeInfo) {
-      // Check server minSupportedVersion policy (lag >= 2 versions => forced update)
-      let minSupportedVersion: string | undefined;
-      try {
-        const cfgRes = await api.get("/system/config", { silent: true, skipToast: true, timeout: 4000 } as any);
-        if (cfgRes?.data?.minSupportedVersion) {
-          minSupportedVersion = String(cfgRes.data.minSupportedVersion);
-        }
-      } catch {}
-
       const isForced = Boolean(
         minSupportedVersion &&
           nativeInfo.installedVersionName &&

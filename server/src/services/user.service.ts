@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { EmailService } from "./email.service";
 import { CacheService } from "./cache.service";
 import { resolveSafeUploadPath } from "../utils/fileValidation";
+import { isRootAdminEmail } from "../config/admin";
 
 export class UserService { 
 
@@ -76,7 +77,11 @@ export class UserService {
     });
     if (!user) throw new Error("User not found");
     const { passwordHash, ...rest } = user;
-    return { ...rest, hasPassword: !!passwordHash };
+    return {
+      ...rest,
+      hasPassword: !!passwordHash,
+      isAdminEligible: isRootAdminEmail(user.email),
+    };
   }
 
   static async updateProfile(userId: string, data: any) {
@@ -199,7 +204,11 @@ export class UserService {
       }
     }
 
-    return { ...rest, hasPassword: !!passwordHash };
+    return {
+      ...rest,
+      hasPassword: !!passwordHash,
+      isAdminEligible: isRootAdminEmail(updatedUser.email),
+    };
   }
 
   static async getSessions(userId: string, sessionId?: string, req?: any) {

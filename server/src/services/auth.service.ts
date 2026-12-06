@@ -5,6 +5,8 @@ import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from ".
 import { EmailService } from "./email.service";
 import { CacheService } from "./cache.service";
 import jwt from "jsonwebtoken";
+import { isRootAdminEmail } from "../config/admin";
+import { maskEmail } from "../utils/logSanitizer";
 
 export class AuthService {
   private static googleOAuthClient: any = null;
@@ -246,7 +248,11 @@ export class AuthService {
     })();
 
     const { passwordHash, ...safeUser } = user;
-    const userWithHasPassword = { ...safeUser, hasPassword: !!passwordHash };
+    const userWithHasPassword = {
+      ...safeUser,
+      hasPassword: !!passwordHash,
+      isAdminEligible: isRootAdminEmail(user.email),
+    };
 
     return { user: userWithHasPassword, accessToken, refreshToken };
   }
@@ -416,11 +422,11 @@ export class AuthService {
     const jti = crypto.randomBytes(8).toString("hex");
     const otpHash = crypto.createHmac("sha256", resetSecret).update(`${jti}:${otp}`).digest("hex");
 
-    const otpForLog = process.env.NODE_ENV === "production" ? "[REDACTED]" : otp;
-    console.log(`[AUTH] Password reset requested for "${normalizedEmail}". OTP: ${otpForLog} (User found: ${Boolean(user)})`);
+    const maskedEmail = maskEmail(normalizedEmail);
+    console.info(`[AUTH] Password reset requested for ${maskedEmail} (User found: ${Boolean(user)})`);
 
     if (!user) {
-      console.warn(`[AUTH] User "${normalizedEmail}" not found in database. Issued simulated token for enumeration defense.`);
+      console.warn(`[AUTH] Password reset requested for unknown account (${maskedEmail}); issued simulated token.`);
       // Simulate email sending time to prevent timing attacks
       await new Promise(resolve => setTimeout(resolve, 500));
       const encryptedFake = this.encryptResetData({
@@ -447,7 +453,7 @@ export class AuthService {
     
     // Send the plain OTP via email
     const emailRes = await EmailService.sendPasswordResetEmail(user.email, otp);
-    console.info(`[AuthService] Password reset OTP sent to ${normalizedEmail}: success=${emailRes.success}`, emailRes.data?.id || emailRes.error);
+    console.info(`[AuthService] Password reset OTP email dispatch to ${maskedEmail}: success=${emailRes.success}`, emailRes.data?.id || "");
     return { token, emailDispatched: emailRes.success };
   }
 

@@ -93,6 +93,8 @@ import { PasscodeSetupModal } from "../../components/security/PasscodeSetupModal
 import { OFFLINE_CHANGELOG } from "../../constants/offlineChangelog";
 import { PermissionService } from "../../services/PermissionService";
 import { FrostedLockedLevel } from "../../components/ui/frosted-locked-level";
+import { useAdminStore, isRootAdminAccount } from "../../stores/adminStore";
+import { AdminModeOtpModal } from "../../components/admin/AdminModeOtpModal";
 
 export const SettingsPage: React.FC = () => {
   const currentAppVersion = import.meta.env.VITE_APP_VERSION || "4.5.0";
@@ -548,6 +550,35 @@ export const SettingsPage: React.FC = () => {
   );
   const isPasscodeEnabled = useAppLockStore((s) => s.isEnabled);
   const isFingerprintEnabled = useAppLockStore((s) => s.isFingerprintEnabled);
+  const adminMode = useAdminStore((s) => s.mode);
+  const adminToken = useAdminStore((s) => s.adminToken);
+  const exitAdminMode = useAdminStore((s) => s.exitAdminMode);
+  const clearAdminLocal = useAdminStore((s) => s.clearAdminLocal);
+  const isAdminEligible = isRootAdminAccount(user);
+  const isAdminActive = isAdminEligible && adminMode === "admin" && Boolean(adminToken);
+  const [isAdminOtpOpen, setIsAdminOtpOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAdminEligible && adminToken) {
+      clearAdminLocal();
+    }
+  }, [isAdminEligible, adminToken, clearAdminLocal]);
+
+  useEffect(() => {
+    if (!isAdminEligible || !isAdminActive) return;
+    api
+      .get("/admin/auth/status", {
+        headers: useAdminStore.getState().getAdminHeaders(),
+        silent: true,
+        skipToast: true,
+      } as any)
+      .then((res) => {
+        if (res?.data && res.data.modeActive === false) {
+          clearAdminLocal();
+        }
+      })
+      .catch(() => {});
+  }, [isAdminEligible, isAdminActive, clearAdminLocal]);
   const [isTransitionModalOpen, setIsTransitionModalOpen] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
@@ -2232,8 +2263,11 @@ export const SettingsPage: React.FC = () => {
                   <Sparkles className="w-5 h-5" />
                 </div>
                 <div className="text-left min-w-0">
-                  <span className="text-sm font-semibold text-foreground block truncate">
-                    Semester Replay
+                  <span className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <span className="truncate">Semester Replay</span>
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-primary/20 text-primary shrink-0">
+                      New
+                    </span>
                   </span>
                   <span className="text-xs text-muted-foreground block mt-0.5 truncate">
                     Interactive story cards, stats &amp; shareable wrap
@@ -2248,6 +2282,85 @@ export const SettingsPage: React.FC = () => {
                 <ChevronRight className="w-4 h-4 text-muted-foreground" />
               </div>
             </button>
+            {isAdminEligible && (
+              <>
+                <div className="h-px bg-border/50" />
+                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div
+                      className={`p-2.5 rounded-xl shrink-0 ${
+                        isAdminActive
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-[#6ee755]"
+                          : "bg-slate-500/10 text-slate-600 dark:text-zinc-300"
+                      }`}
+                    >
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-foreground">
+                          Privilege Mode
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                            isAdminActive
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-[#6ee755] border-emerald-500/35"
+                              : "bg-muted text-muted-foreground border-border/60"
+                          }`}
+                        >
+                          {isAdminActive ? "Admin Mode" : "Student Mode"}
+                        </span>
+                      </div>
+                      <span className="text-xs text-muted-foreground block mt-0.5">
+                        {isAdminActive
+                          ? "Manage users, pop-up banners & FCM broadcasts"
+                          : "Switch to Admin Mode with OTP email verification"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {isAdminActive ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            recordScroll();
+                            hapticSelection();
+                            navigate("/admin");
+                          }}
+                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-[#ffffff] dark:bg-[#6ee755] dark:text-[#0b130d] dark:hover:brightness-95 cursor-pointer transition shadow-xs"
+                        >
+                          Open Console
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            hapticSelection();
+                            await exitAdminMode();
+                            toast.success("Switched back to Student Mode");
+                          }}
+                          className="px-3 py-2 rounded-xl text-xs font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border/60 cursor-pointer transition"
+                        >
+                          Student Mode
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          recordScroll();
+                          hapticSelection();
+                          setIsAdminOtpOpen(true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-[#ffffff] dark:bg-white dark:text-[#0b0e0d] dark:hover:bg-white/90 cursor-pointer transition shadow-xs"
+                      >
+                        Switch to Admin
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -3898,6 +4011,17 @@ export const SettingsPage: React.FC = () => {
           useAttendanceStore.getState().fetchStats(true);
         }}
       />
+      {isAdminEligible && (
+        <AdminModeOtpModal
+          isOpen={isAdminOtpOpen}
+          adminEmail={user?.email}
+          onClose={() => {
+            setIsAdminOtpOpen(false);
+            restoreScrollPosition();
+          }}
+          onUnlocked={() => navigate("/admin")}
+        />
+      )}
     </>
   );
 };

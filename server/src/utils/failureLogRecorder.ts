@@ -1,3 +1,5 @@
+import { maskEmail, redactSensitiveValue, sanitizePathForLog, scrubSensitiveText } from "./logSanitizer";
+
 export interface FailureLogEntry {
   id: string;
   timestamp: string;
@@ -20,20 +22,25 @@ export class FailureLogRecorder {
 
   static recordError(err: any, req?: any, extraContext?: Record<string, any>) {
     try {
+      const rawEmail = req?.user?.email || req?.body?.email || extraContext?.email || null;
+      const sanitizedContext = extraContext
+        ? (redactSensitiveValue(extraContext) as Record<string, any>)
+        : undefined;
+      const rawMsg = err?.message || String(err);
       const entry: FailureLogEntry = {
         id: Math.random().toString(36).substring(2, 10),
         timestamp: new Date().toISOString(),
         method: req?.method,
-        path: req?.originalUrl || req?.url,
+        path: sanitizePathForLog(req?.originalUrl || req?.url),
         statusCode: err?.status || err?.statusCode || 500,
         userId: req?.user?.userId || req?.user?.id || extraContext?.userId || null,
-        userEmail: req?.user?.email || req?.body?.email || extraContext?.email || null,
+        userEmail: rawEmail ? maskEmail(String(rawEmail)) : null,
         ip: req?.ip || req?.headers?.["x-forwarded-for"] || null,
         userAgent: req?.headers?.["user-agent"] || null,
-        errorMessage: err?.message || String(err),
+        errorMessage: scrubSensitiveText(rawMsg),
         errorName: err?.name || "Error",
-        stack: err?.stack || null,
-        context: extraContext
+        stack: err?.stack ? scrubSensitiveText(String(err.stack)) : null,
+        context: sanitizedContext,
       };
 
       this.buffer.push(entry);

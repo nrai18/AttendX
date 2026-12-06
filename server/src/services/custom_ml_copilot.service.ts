@@ -5,6 +5,7 @@ import { EmailService } from "./email.service";
 import { AttendanceService } from "./attendance.service";
 import { CacheService } from "./cache.service";
 import { prisma } from "../lib/prisma";
+import { maskEmail, sanitizeErrorForLog } from "../utils/logSanitizer";
 
 export type IntentType =
   | "CHIT_CHAT"
@@ -806,13 +807,13 @@ export class CustomMlCopilotService {
           }
         })
         .then((mailRes) => {
-          console.info(`[AIChat:FastReport] Background email dispatch to "${userEmail}":`, {
+          console.info(`[AIChat:FastReport] Background email dispatch to ${maskEmail(userEmail)}:`, {
             success: mailRes?.success,
             id: mailRes?.data?.id,
           });
         })
         .catch((err) => {
-          console.error(`[AIChat:FastReport] Background email error for "${userEmail}":`, err?.message || err);
+          console.error(`[AIChat:FastReport] Background email error for ${maskEmail(userEmail)}:`, sanitizeErrorForLog(err).message);
         });
     }
 

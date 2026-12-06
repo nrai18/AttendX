@@ -787,6 +787,7 @@ export const TodayPage = () => {
   const [isTransitionModalOpen, setIsTransitionModalOpen] = useState(false);
   const [pendingTransitionPrompt, setPendingTransitionPrompt] = useState(false);
   const {
+    versionGateCleared,
     profileResolved,
     tourResolved,
     bannerResolved,
@@ -795,14 +796,38 @@ export const TodayPage = () => {
     releaseOverlay,
   } = useOverlayQueueStore();
 
-  // Priority 4: open SemesterTransitionModal only after Personal Details (1), Tour (2), and Banner (3) settle
+  useEffect(() => {
+    if ((!versionGateCleared || (window as any).__ATTENDX_FORCED_UPDATE__) && isTransitionModalOpen) {
+      setIsTransitionModalOpen(false);
+      setPendingTransitionPrompt(true);
+      releaseOverlay("transition");
+    }
+  }, [versionGateCleared, isTransitionModalOpen, releaseOverlay]);
+
+  // Priority 4: open SemesterTransitionModal only after Version Gate (0), Personal Details (1), Tour (2), and Banner (3) settle
   useEffect(() => {
     if (!pendingTransitionPrompt) return;
-    if (!profileResolved || !tourResolved || !bannerResolved) return;
-    if (activeOverlay !== null || (window as any).__ATTENDX_FORCED_UPDATE__) return;
+    if (!versionGateCleared || !profileResolved || !tourResolved || !bannerResolved) return;
+    if (
+      activeOverlay !== null ||
+      (window as any).__ATTENDX_FORCED_UPDATE__ ||
+      (window as any).__ATTENDX_BANNER_OPEN__
+    ) {
+      return;
+    }
 
     const timer = window.setTimeout(() => {
-      if ((window as any).__ATTENDX_FORCED_UPDATE__) return;
+      const q = useOverlayQueueStore.getState();
+      if (
+        !q.versionGateCleared ||
+        !q.profileResolved ||
+        !q.tourResolved ||
+        !q.bannerResolved ||
+        (window as any).__ATTENDX_FORCED_UPDATE__ ||
+        (window as any).__ATTENDX_BANNER_OPEN__
+      ) {
+        return;
+      }
       if (claimOverlay("transition")) {
         setPendingTransitionPrompt(false);
         setIsTransitionModalOpen(true);
@@ -811,6 +836,7 @@ export const TodayPage = () => {
     return () => window.clearTimeout(timer);
   }, [
     pendingTransitionPrompt,
+    versionGateCleared,
     profileResolved,
     tourResolved,
     bannerResolved,
@@ -3111,11 +3137,30 @@ export const TodayPage = () => {
   const isTourOpenOrActive = useTourStore((s) => s.isTourActive || s.isEntryOpen);
 
   useEffect(() => {
-    if (isTourOpenOrActive) {
+    if (typeof window !== "undefined") {
+      (window as any).__ATTENDX_GREETING_OPEN__ = showGreetingOverlay;
+    }
+    if (!showGreetingOverlay) {
+      releaseOverlay("greeting");
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        (window as any).__ATTENDX_GREETING_OPEN__ = false;
+      }
+      releaseOverlay("greeting");
+    };
+  }, [showGreetingOverlay, releaseOverlay]);
+
+  useEffect(() => {
+    if (
+      isTourOpenOrActive ||
+      (activeOverlay !== null && activeOverlay !== "greeting")
+    ) {
       setShowGreetingOverlay(false);
+      releaseOverlay("greeting");
       useAnimationPopupStore.getState().closeAnimation();
     }
-  }, [isTourOpenOrActive]);
+  }, [isTourOpenOrActive, activeOverlay, releaseOverlay]);
 
   // Greeting overlay & celebration animation when navigating to a holiday/event date
   useEffect(() => {
@@ -3178,6 +3223,7 @@ export const TodayPage = () => {
     // Settle on the matched date first so rapid < / > navigation checks the date before running the animation once
     const settleTimer = setTimeout(() => {
       if (
+        !versionGateCleared ||
         (window as any).__ATTENDX_FORCED_UPDATE__ ||
         (window as any).__ATTENDX_BANNER_OPEN__ ||
         !profileResolved ||
@@ -3196,6 +3242,7 @@ export const TodayPage = () => {
         !isEventMatchingDate(matchedEvent, targetDateStrRef.current)
       )
         return;
+      if (!claimOverlay("greeting")) return;
       lastGreetedDateRef.current = targetDateStr;
       try {
         const raw = sessionStorage.getItem("attendx_greeted_dates");
@@ -3216,12 +3263,14 @@ export const TodayPage = () => {
     targetDateStr,
     isBirthday,
     isTourOpenOrActive,
+    versionGateCleared,
     profileResolved,
     tourResolved,
     bannerResolved,
     pendingTransitionPrompt,
     isTransitionModalOpen,
     activeOverlay,
+    claimOverlay,
   ]);
 
   const markAttendance = async (
@@ -4242,6 +4291,7 @@ export const TodayPage = () => {
           onMarkOff={() => handleMarkFullDayAction("off")}
           onClose={() => {
             setShowGreetingOverlay(false);
+            releaseOverlay("greeting");
           }}
         />
 
@@ -4699,9 +4749,12 @@ export const TodayPage = () => {
             {activeEvent && (
               <div
                 onClick={() => {
+                  if ((window as any).__ATTENDX_BANNER_OPEN__) return;
                   hapticMedium();
                   useAnimationPopupStore.getState().closeAnimation();
-                  setShowGreetingOverlay(true);
+                  if (claimOverlay("greeting", { force: true })) {
+                    setShowGreetingOverlay(true);
+                  }
                 }}
                 className={`p-4 rounded-2xl border shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-all cursor-pointer hover:opacity-95 active:scale-[0.99] ${(() => {
                   const evTitle = (activeEvent.title || "").toLowerCase();

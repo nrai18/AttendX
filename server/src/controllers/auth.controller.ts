@@ -114,7 +114,7 @@ export class AuthController {
         res.status(401).json({ message: msg });
       } else {
         // Database timeout or other server error (e.g., Prisma "Invalid `prisma...` invocation")
-        console.error("Refresh error:", error);
+        console.warn("[AuthController:Refresh] Transient DB error:", error?.message || error);
         res.setHeader("Retry-After", "2");
         res.status(503).json({ message: "Database temporarily reconnecting, please retry in a moment", transient: true });
       }

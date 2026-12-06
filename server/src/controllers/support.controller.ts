@@ -6,6 +6,7 @@ import crypto from "crypto";
 import { FailureLogRecorder } from "../utils/failureLogRecorder";
 import { EmailService } from "../services/email.service";
 import { getFastDeviceDetails } from "../utils/device";
+import { maskEmail } from "../utils/logSanitizer";
 
 export class SupportController {
   static async submitFeedback(req: AuthenticatedRequest, res: Response) {
@@ -101,7 +102,7 @@ export class SupportController {
         }
       });
 
-      console.log(`[TICKET RAISED] By: ${email} | Type: ${type} | Issue: ${issue} | ID: ${feedback.id}`);
+      console.log(`[TICKET RAISED] By: ${maskEmail(email)} | Type: ${type} | ID: ${feedback.id}`);
 
       // Dispatch official feedback confirmation email receipt in background
       if (email) {

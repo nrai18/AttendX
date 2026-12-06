@@ -21,6 +21,7 @@ export interface User {
   birthday?: string;
   googleId?: string;
   hasPassword?: boolean;
+  isAdminEligible?: boolean;
   onboardingDismissed?: boolean;
   hasTakenAppTour?: boolean;
   createdAt?: string;
@@ -72,8 +73,12 @@ export const useAuthStore = create<AuthState>()(
           isAuthenticated: true,
           isLoading: false,
         }));
-        if (prevUserId && user?.id && prevUserId !== user.id) {
+        if (!prevUserId || (user?.id && prevUserId !== user.id)) {
           import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
+        import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
+        }
+        if (prevUserId && user?.id && prevUserId !== user.id) {
+          import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
           import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()).catch(() => {});
           import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache(true)).catch(() => {});
           import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
@@ -120,17 +125,18 @@ export const useAuthStore = create<AuthState>()(
           isLoading: false,
         });
 
+        let backendCleanupPromise: Promise<unknown> | null = null;
         if (!skipBackendCall && wasAuthenticated) {
-          // Fire backend session & FCM token cleanup non-blockingly using captured headers, never touching new logins
+          // Dispatch backend session & FCM token cleanup using captured headers, never touching new logins
           const cleanupHeaders = currentAccessToken
             ? { Authorization: `Bearer ${currentAccessToken}` }
             : undefined;
-          Promise.race([
+          backendCleanupPromise = Promise.race([
             Promise.allSettled([
               api.patch('/users/me', { fcmToken: null }, { _skipAuthRefresh: true, headers: cleanupHeaders } as any),
               api.post('/auth/logout', { refreshToken: currentRefreshToken }, { _skipAuthRefresh: true, headers: cleanupHeaders } as any),
             ]),
-            new Promise((resolve) => setTimeout(resolve, 2500)),
+            new Promise((resolve) => setTimeout(resolve, 1500)),
           ]).catch(() => {});
         }
 
@@ -141,6 +147,7 @@ export const useAuthStore = create<AuthState>()(
         import('./appLockStore').then(({ useAppLockStore }) => useAppLockStore.getState().disablePasscode()).catch(() => {});
         import('./tourStore').then(({ useTourStore }) => useTourStore.setState({ isEntryOpen: false, isTourActive: false, stepIndex: 0 })).catch(() => {});
         import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
+        import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
         import('../utils/avatarCache').then(({ clearCachedAvatars }) => clearCachedAvatars()).catch(() => {});
         import('../utils/nativeGoogleAuth').then(({ signOutGoogleNative }) => signOutGoogleNative()).catch(() => {});
         if (wasAuthenticated) {
@@ -207,6 +214,9 @@ export const useAuthStore = create<AuthState>()(
           console.error('Failed to cancel notifications on logout:', err);
         }
 
+        if (backendCleanupPromise) {
+          await backendCleanupPromise;
+        }
         if (getAuthEpoch() !== epochAtLogout) return;
         const authRoutes = ["/login", "/signup", "/forgot-password", "/reset-password"];
         const currentPath = typeof window !== "undefined" ? window.location.pathname : "";

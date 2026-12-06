@@ -1,6 +1,7 @@
 import { Resend } from 'resend';
 import jwt from 'jsonwebtoken';
 import { sanitizeDownloadUrl } from '../utils/url';
+import { maskEmail, sanitizeErrorForLog, sanitizeSubjectForLog } from '../utils/logSanitizer';
 
 let resendClient: Resend | null = null;
 function getResendClient(): Resend {
@@ -54,17 +55,25 @@ export class EmailService {
     text: string;
     context?: string;
   }): Promise<{ success: boolean; data?: any; error?: any }> {
-    console.info(`[EmailService:Attempt] Dispatching "${payload.subject}" to ${payload.to} (Sender: ${payload.from})`);
+    const maskedRecipient = maskEmail(payload.to);
+    const safeTag = payload.context || sanitizeSubjectForLog(payload.subject, payload.context);
+    console.info(`[EmailService:Attempt] Dispatching (${safeTag}) to ${maskedRecipient}`);
 
     try {
       const client = getResendClient();
-      const result = await client.emails.send(payload);
+      let result = await client.emails.send(payload);
+      // Retry once briefly on transient network/DNS fetch failures before failing
+      if (
+        result.error &&
+        (result.error.statusCode === null ||
+          result.error.name === "application_error")
+      ) {
+        await new Promise((r) => setTimeout(r, 500));
+        result = await client.emails.send(payload);
+      }
       if (result.error) {
-        console.warn(`[EmailService:PrimaryFailed] Primary dispatch failed using "${payload.from}":`, {
-          statusCode: result.error.statusCode,
-          message: result.error.message || result.error,
-          name: result.error.name
-        });
+        const safeErr = sanitizeErrorForLog(result.error);
+        console.warn(`[EmailService:PrimaryFailed] Primary dispatch failed (${safeTag}):`, safeErr);
         
         // Check if error is due to unverified custom domain
         const isDomainError = result.error.statusCode === 400 || 
@@ -72,57 +81,50 @@ export class EmailService {
                               String(result.error.message || "").toLowerCase().includes("verified");
         
         if (isDomainError && !payload.from.includes("onboarding@resend.dev")) {
-          console.info(`[EmailService:FallbackAttempt] Attempting delivery via verified sender "AttendX <onboarding@resend.dev>" to ${payload.to}...`);
+          console.info(`[EmailService:FallbackAttempt] Attempting fallback sender (${safeTag}) to ${maskedRecipient}...`);
           const fallbackResult = await client.emails.send({
             ...payload,
             from: "AttendX <onboarding@resend.dev>"
           });
           
           if (fallbackResult.error) {
-            console.error(`[EmailService:FallbackFailed] Fallback dispatch failed for ${payload.to}:`, {
-              statusCode: fallbackResult.error.statusCode,
-              message: fallbackResult.error.message,
-              name: fallbackResult.error.name
-            });
+            const safeFallbackErr = sanitizeErrorForLog(fallbackResult.error);
+            console.error(`[EmailService:FallbackFailed] Fallback dispatch failed (${safeTag}) for ${maskedRecipient}:`, safeFallbackErr);
 
             if (String(fallbackResult.error.message || '').includes("testing emails to your own email address")) {
               console.warn(
-                `\n================================================================================\n` +
-                `[EmailService:SandboxRestriction] RESEND SANDBOX RESTRICTION:\n` +
-                `Delivery to "${payload.to}" was rejected because domain "${payload.from.match(/<([^>]+)>/)?.[1] || payload.from}" is unverified in Resend,\n` +
-                `and Resend's sandbox only permits delivery to the registered account owner (rai18naman@gmail.com).\n` +
-                `ACTION REQUIRED: Verify DNS records at https://resend.com/domains to send to all student emails.\n` +
-                `================================================================================\n`
+                `[EmailService:SandboxRestriction] Delivery to ${maskedRecipient} rejected by Resend sandbox (verify custom domain to mail all users).`
               );
             }
 
             try {
               const { FailureLogRecorder } = require("../utils/failureLogRecorder");
-              FailureLogRecorder.recordError(fallbackResult.error, undefined, { email: payload.to, subject: payload.subject });
+              FailureLogRecorder.recordError(fallbackResult.error, undefined, { context: safeTag, recipient: maskedRecipient });
             } catch (e) {}
-            return { success: false, error: fallbackResult.error };
+            return { success: false, error: safeFallbackErr };
           }
           
-          console.info(`[EmailService:Success] Successfully delivered email via verified fallback sender to ${payload.to} (ID: ${fallbackResult.data?.id})`);
+          console.info(`[EmailService:Success] Delivered via fallback sender (${safeTag}) to ${maskedRecipient} (ID: ${fallbackResult.data?.id})`);
           return { success: true, data: fallbackResult.data };
         }
 
         try {
           const { FailureLogRecorder } = require("../utils/failureLogRecorder");
-          FailureLogRecorder.recordError(result.error, undefined, { email: payload.to, subject: payload.subject });
+          FailureLogRecorder.recordError(result.error, undefined, { context: safeTag, recipient: maskedRecipient });
         } catch (e) {}
-        return { success: false, error: result.error };
+        return { success: false, error: safeErr };
       }
 
-      console.info(`[EmailService:Success] Email successfully delivered to ${payload.to} (ID: ${result.data?.id})`);
+      console.info(`[EmailService:Success] Email delivered (${safeTag}) to ${maskedRecipient} (ID: ${result.data?.id})`);
       return { success: true, data: result.data };
     } catch (err: any) {
-      console.error(`[EmailService:Exception] Unexpected error delivering email to ${payload.to}:`, err?.message || err);
+      const safeErr = sanitizeErrorForLog(err);
+      console.error(`[EmailService:Exception] Error delivering email (${safeTag}) to ${maskedRecipient}:`, safeErr.message);
       try {
         const { FailureLogRecorder } = require("../utils/failureLogRecorder");
-        FailureLogRecorder.recordError(err, undefined, { email: payload.to, subject: payload.subject });
+        FailureLogRecorder.recordError(err, undefined, { context: safeTag, recipient: maskedRecipient });
       } catch (e) {}
-      return { success: false, error: err };
+      return { success: false, error: safeErr };
     }
   }
   static async sendWelcomeEmail(email: string, name: string) {
@@ -1406,6 +1408,167 @@ export class EmailService {
       subject: `Happy Birthday from AttendX, ${name}! 🎂`,
       html,
       text: `Happy Birthday, ${name}! On behalf of the entire AttendX team, we want to wish you a very happy birthday! Have an amazing day!`
+    });
+  }
+
+  /**
+   * High-security one-time code required to elevate the root admin account into Admin Mode.
+   */
+  static async sendAdminSecurityOtpEmail(
+    email: string,
+    name: string,
+    otp: string,
+    meta: { ip: string; device: string; requestedAt: string },
+  ): Promise<{ success: boolean; data?: any; error?: any }> {
+    const safeName = escapeHtml(name || "Admin");
+    const safeEmail = escapeHtml(email);
+    const safeOtp = escapeHtml(otp);
+    const safeIp = escapeHtml(meta.ip);
+    const safeDevice = escapeHtml(meta.device);
+    const safeTime = escapeHtml(meta.requestedAt);
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace, sans-serif; background-color: #090b0a; margin: 0; padding: 32px 12px; color: #e5e7eb; }
+          .wrap { max-width: 560px; margin: 0 auto; background: #111513; border: 1px solid #26312b; border-radius: 16px; overflow: hidden; }
+          .top { background: #141a16; border-bottom: 1px solid #26312b; padding: 24px 28px; }
+          .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.4); color: #fca5a5; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+          .title { margin: 12px 0 4px; font-size: 20px; font-weight: 800; color: #ffffff; }
+          .sub { margin: 0; font-size: 13px; color: #9ca3af; }
+          .body { padding: 28px; }
+          .otp-box { margin: 20px 0; padding: 20px; text-align: center; background: #0a0d0b; border: 1px solid rgba(110,231,85,0.45); border-radius: 12px; }
+          .otp-label { font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #86efac; margin-bottom: 8px; font-weight: 700; }
+          .otp { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #ffffff; margin: 0; }
+          .meta { margin: 20px 0; background: #0d110f; border: 1px solid #202823; border-radius: 12px; padding: 14px 16px; font-size: 12px; color: #cbd5e1; }
+          .meta-row { margin: 6px 0; line-height: 1.5; }
+          .meta-key { color: #94a3b8; font-weight: 600; }
+          .warn { background: rgba(245,158,11,0.1); border-left: 3px solid #f59e0b; padding: 12px 14px; font-size: 12px; color: #fde68a; border-radius: 4px; line-height: 1.5; }
+          .footer { padding: 18px 28px; border-top: 1px solid #202823; font-size: 11px; color: #64748b; text-align: center; }
+        </style>
+      </head>
+      <body>
+        <div class="wrap">
+          <div class="top">
+            <span class="pill">High Security • Root Admin Elevation</span>
+            <h1 class="title">Admin Mode Verification Code</h1>
+            <p class="sub">Requested for ${safeName} (${safeEmail})</p>
+          </div>
+          <div class="body">
+            <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#d1d5db;">
+              A privilege elevation into <strong>AttendX Admin Console</strong> was requested from Settings. Enter this single-use code within <strong>5 minutes</strong>:
+            </p>
+            <div class="otp-box">
+              <div class="otp-label">6-Digit Admin Verification Code</div>
+              <p class="otp">${safeOtp}</p>
+            </div>
+            <div class="meta">
+              <div class="meta-row"><span class="meta-key">IP Address:</span> ${safeIp}</div>
+              <div class="meta-row"><span class="meta-key">Device / Client:</span> ${safeDevice}</div>
+              <div class="meta-row"><span class="meta-key">Timestamp:</span> ${safeTime}</div>
+              <div class="meta-row"><span class="meta-key">Validity:</span> 5 minutes (max 5 failed attempts)</div>
+            </div>
+            <div class="warn">
+              <strong>Security Notice:</strong> Never share or forward this code. If you did not initiate Admin Mode verification, change your password and revoke active sessions immediately inside Linked Devices.
+            </div>
+          </div>
+          <div class="footer">
+            AttendX Security Infrastructure &bull; Automated Zero-Trust Verification
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const from =
+      process.env.RESEND_SECURITY_EMAIL ||
+      "AttendX Security <security@mail.attendx.tech>";
+    return await this.sendEmailSafe({
+      from,
+      to: email,
+      subject: `[AttendX Root Security] Admin Mode Verification Code`,
+      html,
+      text: `AttendX Root Admin Mode Verification Code: ${otp}\n\nValid for 5 minutes (max 5 attempts).\nIP: ${meta.ip}\nDevice: ${meta.device}\nTime: ${meta.requestedAt}\n\nNever share this code. If you did not request this, revoke active sessions immediately.`,
+      context: "admin_otp",
+    });
+  }
+
+  /**
+   * High-security audit log email dispatched to the root admin on privilege switch,
+   * banner publication/modification, or FCM broadcast execution.
+   */
+  static async sendAdminAuditAlertEmail(
+    email: string,
+    name: string,
+    audit: {
+      action: string;
+      summary: string;
+      details: Record<string, string | number | boolean | null | undefined>;
+      meta: { ip: string; device: string; requestedAt: string };
+    },
+  ): Promise<{ success: boolean; data?: any; error?: any }> {
+    const safeAction = escapeHtml(audit.action);
+    const safeSummary = escapeHtml(audit.summary);
+    const safeName = escapeHtml(name || "Admin");
+    const safeIp = escapeHtml(audit.meta.ip);
+    const safeDevice = escapeHtml(audit.meta.device);
+    const safeTime = escapeHtml(audit.meta.requestedAt);
+
+    const detailRows = Object.entries(audit.details || {})
+      .filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== "")
+      .map(
+        ([k, v]) =>
+          `<tr><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#94a3b8;font-size:12px;font-weight:600;width:36%;">${escapeHtml(k)}</td><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#f1f5f9;font-size:12px;word-break:break-word;">${escapeHtml(String(v))}</td></tr>`,
+      )
+      .join("");
+
+    const detailText = Object.entries(audit.details || {})
+      .filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== "")
+      .map(([k, v]) => `- ${k}: ${String(v)}`)
+      .join("\n");
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+      <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#090b0a;margin:0;padding:30px 12px;color:#e5e7eb;">
+        <div style="max-width:580px;margin:0 auto;background:#111513;border:1px solid #26312b;border-radius:16px;overflow:hidden;">
+          <div style="background:#141a16;border-bottom:1px solid #26312b;padding:22px 26px;">
+            <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(110,231,85,0.14);border:1px solid rgba(110,231,85,0.4);color:#86efac;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">Admin Security Audit</span>
+            <h2 style="margin:10px 0 4px;font-size:18px;color:#ffffff;">${safeAction}</h2>
+            <p style="margin:0;font-size:13px;color:#9ca3af;">Actor: ${safeName} (${escapeHtml(email)})</p>
+          </div>
+          <div style="padding:24px 26px;">
+            <p style="margin:0 0 16px;font-size:14px;color:#d1d5db;line-height:1.55;">${safeSummary}</p>
+            <table style="width:100%;border-collapse:collapse;background:#0b0f0d;border:1px solid #1f2924;border-radius:10px;overflow:hidden;">
+              ${detailRows}
+              <tr><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#94a3b8;font-size:12px;font-weight:600;">IP Address</td><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#f1f5f9;font-size:12px;">${safeIp}</td></tr>
+              <tr><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#94a3b8;font-size:12px;font-weight:600;">Device</td><td style="padding:7px 10px;border-bottom:1px solid #1f2924;color:#f1f5f9;font-size:12px;">${safeDevice}</td></tr>
+              <tr><td style="padding:7px 10px;color:#94a3b8;font-size:12px;font-weight:600;">Time</td><td style="padding:7px 10px;color:#f1f5f9;font-size:12px;">${safeTime}</td></tr>
+            </table>
+          </div>
+          <div style="padding:16px 26px;border-top:1px solid #1f2924;font-size:11px;color:#64748b;text-align:center;">
+            High-Security Audit Trail &bull; AttendX Root Admin Monitor
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const from =
+      process.env.RESEND_SECURITY_EMAIL ||
+      "AttendX Security <security@mail.attendx.tech>";
+    return await this.sendEmailSafe({
+      from,
+      to: email,
+      subject: `[AttendX Admin Audit] ${audit.action}`,
+      html,
+      text: `${audit.action}\n\n${audit.summary}\n\n${detailText}\n- IP: ${audit.meta.ip}\n- Device: ${audit.meta.device}\n- Time: ${audit.meta.requestedAt}`,
+      context: "admin_audit",
     });
   }
 }

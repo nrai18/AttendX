@@ -3,6 +3,9 @@ import { prisma } from "../lib/prisma";
 import { redisClient } from "../lib/redis";
 import { AuthenticatedRequest } from "../middleware/authenticate";
 import { CacheService } from "../services/cache.service";
+import { extractAdminRequestMeta, normalizeAdminImageUrl, PRIMARY_ADMIN_EMAIL } from "../config/admin";
+import { EmailService } from "../services/email.service";
+import { resolveEmojis } from "../utils/emoji";
 
 const ACTIVE_BANNERS_CACHE_KEY = "app:banners:active";
 
@@ -103,10 +106,24 @@ export class BannerController {
   }
 
   static async listAllBanners(_req: AuthenticatedRequest, res: Response) {
-    const banners = await prisma.appBanner.findMany({
-      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
-    });
-    return res.status(200).json(banners);
+    const [banners, seenRows] = await Promise.all([
+      prisma.appBanner.findMany({
+        orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+      }),
+      prisma.$queryRaw<Array<{ banner_id: string; cnt: number }>>`
+        SELECT banner_id, COUNT(*)::int AS cnt
+        FROM "users", unnest("seenBannerIds") AS banner_id
+        WHERE "deletedAt" IS NULL
+        GROUP BY banner_id
+      `.catch(() => [] as Array<{ banner_id: string; cnt: number }>),
+    ]);
+    const seenMap = new Map(seenRows.map((r) => [r.banner_id, r.cnt]));
+    return res.status(200).json(
+      banners.map((b) => ({
+        ...b,
+        seenCount: seenMap.get(b.id) || 0,
+      })),
+    );
   }
 
   static async createBanner(req: AuthenticatedRequest, res: Response) {
@@ -142,13 +159,19 @@ export class BannerController {
       return res.status(400).json({ message: "endsAt must be after startsAt." });
     }
 
+    const rawImage = imageUrl ? String(imageUrl).trim() : "";
+    const normalizedImage = rawImage ? normalizeAdminImageUrl(rawImage) : null;
+    if (rawImage && !normalizedImage) {
+      return res.status(400).json({ message: "Invalid banner imageUrl scheme." });
+    }
+
     const banner = await prisma.appBanner.create({
       data: {
-        title: String(title).trim(),
-        subtitle: subtitle ? String(subtitle).trim() : null,
-        badge: badge ? String(badge).trim() : null,
-        imageUrl: imageUrl ? String(imageUrl).trim() : null,
-        ctaLabel: ctaLabel ? String(ctaLabel).trim() : "Explore",
+        title: resolveEmojis(String(title)).trim(),
+        subtitle: subtitle ? resolveEmojis(String(subtitle)).trim() : null,
+        badge: badge ? resolveEmojis(String(badge)).trim() : null,
+        imageUrl: normalizedImage,
+        ctaLabel: ctaLabel ? resolveEmojis(String(ctaLabel)).trim() : "Explore",
         ctaRoute: ctaRoute ? String(ctaRoute).trim() : null,
         animationType: ["dimensional_rift", "spotlight_card", "celebration"].includes(
           String(animationType || ""),
@@ -165,6 +188,24 @@ export class BannerController {
       },
     });
     await invalidateBannerCache();
+    const adminEmail = (req as any).adminUser?.email || PRIMARY_ADMIN_EMAIL;
+    const adminName = (req as any).adminUser?.name || "Admin";
+    EmailService.sendAdminAuditAlertEmail(adminEmail, adminName, {
+      action: "App Banner Published",
+      summary: `Published pop-up banner "${banner.title}".`,
+      details: {
+        "Banner ID": banner.id,
+        Title: banner.title,
+        Badge: banner.badge || "None",
+        "Route / Action": banner.ctaRoute || "None",
+        "Image URL": banner.imageUrl || "None",
+        Animation: banner.animationType,
+        Active: banner.isActive ? "Yes" : "Paused",
+        "Show Once": banner.showOnce ? "Yes" : "No",
+        "Expires At": banner.endsAt ? banner.endsAt.toISOString() : "No Expiry",
+      },
+      meta: extractAdminRequestMeta(req),
+    }).catch(() => {});
     return res.status(201).json(banner);
   }
 
@@ -177,11 +218,22 @@ export class BannerController {
 
     const patch: any = {};
     const body = req.body || {};
-    if (body.title !== undefined) patch.title = String(body.title).trim();
-    if (body.subtitle !== undefined) patch.subtitle = body.subtitle ? String(body.subtitle).trim() : null;
-    if (body.badge !== undefined) patch.badge = body.badge ? String(body.badge).trim() : null;
-    if (body.imageUrl !== undefined) patch.imageUrl = body.imageUrl ? String(body.imageUrl).trim() : null;
-    if (body.ctaLabel !== undefined) patch.ctaLabel = String(body.ctaLabel).trim() || "Explore";
+    if (body.title !== undefined) patch.title = resolveEmojis(String(body.title)).trim();
+    if (body.subtitle !== undefined) patch.subtitle = body.subtitle ? resolveEmojis(String(body.subtitle)).trim() : null;
+    if (body.badge !== undefined) patch.badge = body.badge ? resolveEmojis(String(body.badge)).trim() : null;
+    if (body.imageUrl !== undefined) {
+      const rawImg = body.imageUrl ? String(body.imageUrl).trim() : "";
+      if (!rawImg) {
+        patch.imageUrl = null;
+      } else {
+        const normImg = normalizeAdminImageUrl(rawImg);
+        if (!normImg) {
+          return res.status(400).json({ message: "Invalid banner imageUrl scheme." });
+        }
+        patch.imageUrl = normImg;
+      }
+    }
+    if (body.ctaLabel !== undefined) patch.ctaLabel = resolveEmojis(String(body.ctaLabel)).trim() || "Explore";
     if (body.ctaRoute !== undefined) patch.ctaRoute = body.ctaRoute ? String(body.ctaRoute).trim() : null;
     if (body.animationType !== undefined) patch.animationType = String(body.animationType);
     if (body.accentColor !== undefined) patch.accentColor = String(body.accentColor);
@@ -210,13 +262,36 @@ export class BannerController {
 
     const updated = await prisma.appBanner.update({ where: { id }, data: patch });
     await invalidateBannerCache();
+    const adminEmail = (req as any).adminUser?.email || PRIMARY_ADMIN_EMAIL;
+    const adminName = (req as any).adminUser?.name || "Admin";
+    EmailService.sendAdminAuditAlertEmail(adminEmail, adminName, {
+      action: "App Banner Updated",
+      summary: `Updated pop-up banner "${updated.title}".`,
+      details: {
+        "Banner ID": updated.id,
+        Active: updated.isActive ? "Yes" : "Paused",
+        "Route / Action": updated.ctaRoute || "None",
+        "Image URL": updated.imageUrl || "None",
+        "Expires At": updated.endsAt ? updated.endsAt.toISOString() : "No Expiry",
+      },
+      meta: extractAdminRequestMeta(req),
+    }).catch(() => {});
     return res.status(200).json(updated);
   }
 
   static async deleteBanner(req: AuthenticatedRequest, res: Response) {
     const id = String(req.params.id || "");
+    const existing = await prisma.appBanner.findUnique({ where: { id }, select: { title: true } });
     await prisma.appBanner.deleteMany({ where: { id } });
     await invalidateBannerCache();
+    const adminEmail = (req as any).adminUser?.email || PRIMARY_ADMIN_EMAIL;
+    const adminName = (req as any).adminUser?.name || "Admin";
+    EmailService.sendAdminAuditAlertEmail(adminEmail, adminName, {
+      action: "App Banner Deleted",
+      summary: `Deleted pop-up banner "${existing?.title || id}".`,
+      details: { "Banner ID": id },
+      meta: extractAdminRequestMeta(req),
+    }).catch(() => {});
     return res.status(200).json({ deleted: true });
   }
 }

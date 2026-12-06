@@ -32,6 +32,7 @@ import { useNativeUpdates } from "./hooks/useNativeUpdates";
 import { isVersionNewer } from "./services/updater/githubUpdater";
 import { nativeUpdater } from "./services/updater/nativeUpdater";
 import { OfflineLabPage } from "./pages/dev/OfflineLabPage";
+import { AdminConsolePage } from "./pages/admin/AdminConsolePage";
 import { SemesterWrapPage } from "./pages/wrap/SemesterWrapPage";
 import { WhatsNewPage } from "./pages/updates/WhatsNewPage";
 import { AppBannerOverlay } from "./components/banners/AppBannerOverlay";
@@ -40,6 +41,7 @@ import { AppTourOverlay } from "./components/tour/AppTourOverlay";
 import { PeerSyncTimerPill } from "./components/sync/PeerSyncTimerPill";
 import { useAppLockStore } from "./stores/appLockStore";
 import { PasscodeLockOverlay } from "./components/security/PasscodeLockOverlay";
+import { useOverlayQueueStore } from "./stores/overlayQueueStore";
 import { PermissionService } from "./services/PermissionService";
 import { PermissionPromptModal } from "./components/permissions/PermissionPromptModal";
 import {
@@ -340,12 +342,22 @@ export function App() {
       errorMessage,
       isSheetOpen,
       isForced: isForcedUpdate,
+      hasCheckedInitial,
       startDownload,
       cancelDownload,
       triggerInstall,
       snooze,
       dismiss,
     } = useNativeUpdates();
+
+  const previewMode =
+    typeof window !== "undefined" &&
+    (import.meta.env.DEV || window.location.hostname === "localhost")
+      ? new URLSearchParams(window.location.search).get("previewUpdate")
+      : null;
+  const isLocalPreview = previewMode !== null;
+  const previewForced = isLocalPreview && previewMode === "forced";
+  const effectiveForced = isForcedUpdate || previewForced;
 
   // We want the Lottie splash screen to play on mobile devices (web and native)
   // Only show it once per day, and bypass it for direct public deep-links or notification launches
@@ -495,10 +507,13 @@ export function App() {
           console.error("Failed to schedule proactive notifications on launch", e);
         }
 
-        // Instant Copilot Warmup ping to ensure 0-latency chat on start (silent)
-        api.post("/ai/chat", { text: "ping", warmup: true }, { silent: true, skipToast: true }).catch(() => {
-          // Silent catch if offline or server waking up
-        });
+        // Instant Copilot Warmup ping only when authenticated with an active token
+        const authSnapshot = useAuthStore.getState();
+        if (authSnapshot.isAuthenticated && authSnapshot.accessToken) {
+          api.post("/ai/chat", { text: "ping", warmup: true }, { silent: true, skipToast: true }).catch(() => {
+            // Silent catch if offline or server waking up
+          });
+        }
 
         // Silent ping to ML server to wake it up on boot (Render Free Tier)
         const mlUrl = useConfigStore.getState().mlApiUrl || import.meta.env.VITE_ML_API_URL || 'https://attendx-ml-server.onrender.com';
@@ -518,6 +533,25 @@ export function App() {
   }, []);
 
   const { isAuthenticated, _hasHydrated: hydrated } = useAuthStore();
+
+  const versionGateCleared = Boolean(
+    splashFinished &&
+      hydrated &&
+      hasCheckedInitial &&
+      !effectiveForced &&
+      !isSheetOpen &&
+      !isLocalPreview,
+  );
+
+  useEffect(() => {
+    const queue = useOverlayQueueStore.getState();
+    queue.setVersionGateCleared(versionGateCleared);
+    if (effectiveForced) {
+      queue.claimOverlay("forced_update");
+    } else {
+      queue.releaseOverlay("forced_update");
+    }
+  }, [versionGateCleared, effectiveForced]);
   useEffect(() => {
     if (isAuthenticated && hydrated) {
       NotificationService.syncFcmToken();
@@ -675,6 +709,28 @@ export function App() {
   // Passcode Vault background/foreground lock lifecycle (Native App Only) + live Permission refresh
   const [isPermPromptOpen, setIsPermPromptOpen] = useState(false);
   const startupPermAuditRanRef = useRef(false);
+  const overlayProfileResolved = useOverlayQueueStore((s) => s.profileResolved);
+  const overlayTourResolved = useOverlayQueueStore((s) => s.tourResolved);
+  const overlayBannerResolved = useOverlayQueueStore((s) => s.bannerResolved);
+  const activeGlobalOverlay = useOverlayQueueStore((s) => s.activeOverlay);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      (window as any).__ATTENDX_PERMISSION_OPEN__ = isPermPromptOpen;
+    }
+    const queue = useOverlayQueueStore.getState();
+    if (isPermPromptOpen) {
+      queue.claimOverlay("permission", { force: true });
+    } else {
+      queue.releaseOverlay("permission");
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        (window as any).__ATTENDX_PERMISSION_OPEN__ = false;
+      }
+      useOverlayQueueStore.getState().releaseOverlay("permission");
+    };
+  }, [isPermPromptOpen]);
 
   useEffect(() => {
     const openHandler = () => {
@@ -700,35 +756,56 @@ export function App() {
       PermissionService.getSnapshot().catch(() => {});
       return;
     }
-    if (!splashFinished || !hydrated || !isAuthenticated || startupPermAuditRanRef.current) {
+    if (
+      !splashFinished ||
+      !hydrated ||
+      !isAuthenticated ||
+      !hasCheckedInitial ||
+      effectiveForced ||
+      isSheetOpen ||
+      !overlayProfileResolved ||
+      !overlayTourResolved ||
+      !overlayBannerResolved ||
+      activeGlobalOverlay !== null ||
+      startupPermAuditRanRef.current
+    ) {
       return;
     }
     // Never interrupt an active OAuth login/navigation with permission prompts
     if (isOAuthInProgress()) {
-      const retryTimer = setTimeout(() => {
-        if (!isOAuthInProgress() && !startupPermAuditRanRef.current) {
-          startupPermAuditRanRef.current = true;
-          PermissionService.runStartupPermissionAudit()
-            .then(({ hasMissing }) => {
-              if (hasMissing) setIsPermPromptOpen(true);
-            })
-            .catch(() => {});
-        }
-      }, 1500);
-      return () => clearTimeout(retryTimer);
+      return;
     }
-    startupPermAuditRanRef.current = true;
     const timer = setTimeout(async () => {
-      if (isOAuthInProgress()) return;
+      const q = useOverlayQueueStore.getState();
+      if (
+        isOAuthInProgress() ||
+        q.activeOverlay !== null ||
+        !q.versionGateCleared ||
+        startupPermAuditRanRef.current
+      ) {
+        return;
+      }
+      startupPermAuditRanRef.current = true;
       try {
         const { hasMissing } = await PermissionService.runStartupPermissionAudit();
-        if (hasMissing && !isOAuthInProgress()) {
+        if (hasMissing && !isOAuthInProgress() && useOverlayQueueStore.getState().activeOverlay === null) {
           setIsPermPromptOpen(true);
         }
       } catch {}
     }, 900);
     return () => clearTimeout(timer);
-  }, [splashFinished, hydrated, isAuthenticated]);
+  }, [
+    splashFinished,
+    hydrated,
+    isAuthenticated,
+    hasCheckedInitial,
+    effectiveForced,
+    isSheetOpen,
+    overlayProfileResolved,
+    overlayTourResolved,
+    overlayBannerResolved,
+    activeGlobalOverlay,
+  ]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -793,14 +870,6 @@ export function App() {
         }}
       />
       {(() => {
-        const previewMode =
-          typeof window !== "undefined" &&
-          (import.meta.env.DEV || window.location.hostname === "localhost")
-            ? new URLSearchParams(window.location.search).get("previewUpdate")
-            : null;
-        const isLocalPreview = previewMode !== null;
-        const previewForced = isLocalPreview && previewMode === "forced";
-        const effectiveForced = isForcedUpdate || previewForced;
         if (typeof window !== "undefined") {
           (window as any).__ATTENDX_FORCED_UPDATE__ = effectiveForced;
         }
@@ -865,9 +934,9 @@ export function App() {
                 <NotificationRouteHandler />
                 <PostUpdateWhatsNewRedirect />
                 <HardwareBackButtonHandler />
-                <AppBannerOverlay disabled={effectiveForced} />
-                <ProfileCompletionPrompt disabled={effectiveForced} />
-                <AppTourOverlay disabled={effectiveForced} />
+                <ProfileCompletionPrompt disabled={!versionGateCleared} />
+                <AppTourOverlay disabled={!versionGateCleared} />
+                <AppBannerOverlay disabled={!versionGateCleared} />
                 {!effectiveForced && <PeerSyncTimerPill />}
                 <Routes>
             {/* Public Landing Page */}
@@ -928,6 +997,7 @@ export function App() {
               <Route path="/settings/faq" element={<FaqPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/settings/:section" element={<SettingsPage />} />
+              <Route path="/admin" element={<AdminConsolePage />} />
               <Route path="/assignments" element={<AssignmentsPage />} />
               <Route path="/report" element={<ReportView />} />
               <Route path="/reports" element={<ReportView />} />

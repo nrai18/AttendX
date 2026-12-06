@@ -84,7 +84,7 @@ export const AppShell: React.FC<AppShellProps> = ({ title, onAddClick }) => {
 
   const isReports = location.pathname.startsWith("/report");
   const isSubjects = location.pathname === "/subjects" || location.pathname.startsWith("/subjects/");
-  const isSettings = location.pathname.startsWith("/settings");
+  const isSettings = location.pathname.startsWith("/settings") || location.pathname.startsWith("/admin");
   const isSemester = location.pathname.startsWith("/semester");
   const isToday = location.pathname.startsWith("/today");
   const isTimetable = location.pathname.startsWith("/timetable");

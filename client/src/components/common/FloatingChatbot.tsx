@@ -140,7 +140,7 @@ export const FloatingChatbot: React.FC = () => {
     if (path.startsWith("/calendar")) return "lavender";
     if (path.startsWith("/semester")) return "stone";
     if (path.startsWith("/subjects")) return "indigo";
-    if (path.startsWith("/settings")) return "amber";
+    if (path.startsWith("/settings") || path.startsWith("/admin")) return "amber";
     return "rose";
   }, [location.pathname]);
 

@@ -27,6 +27,7 @@ import assignmentRoutes from "./routes/assignment.routes";
 import aiRoutes from "./routes/ai.routes";
 import adminRoutes from "./routes/admin.routes";
 import { CURRICULUM_META } from "./utils/subjectDictionary";
+import { sanitizePathForLog, scrubSensitiveText } from "./utils/logSanitizer";
 
 import passport from "./config/passport";
 import { sanitizeErrorsMiddleware } from "./middleware/sanitizeErrors";
@@ -57,7 +58,10 @@ app.use(cookieParser());
 if (process.env.NODE_ENV !== "production") {
   app.use(
     morgan("dev", {
-      skip: (req, res) => req.url.startsWith("/api/auth") || req.url.includes("password"),
+      skip: (req) =>
+        req.url.startsWith("/api/auth") ||
+        req.url.startsWith("/api/admin/auth") ||
+        req.url.includes("password"),
     })
   );
 }
@@ -136,10 +140,11 @@ app.get("/api/health", (_req, res) => {
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   FailureLogRecorder.recordError(err, req);
 
+  const safeUrl = sanitizePathForLog(req.url);
   if (process.env.NODE_ENV !== "production") {
-    console.error(`[Global Error] ${req.method} ${req.url}`, err?.message || err);
+    console.error(`[Global Error] ${req.method} ${safeUrl}`, scrubSensitiveText(err?.message || String(err)));
   } else {
-    console.error(`[Error] ${req.method} ${req.url} failed.`);
+    console.error(`[Error] ${req.method} ${safeUrl} failed.`);
   }
 
   // If this was a direct browser document navigation (address bar, link click, or top-level redirect)

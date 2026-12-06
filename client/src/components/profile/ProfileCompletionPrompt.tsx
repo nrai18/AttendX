@@ -16,7 +16,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
   disabled = false,
 }) => {
   const location = useLocation();
-  const { user, isAuthenticated, setUser } = useAuthStore();
+  const { user, isAuthenticated, _hasHydrated, setUser } = useAuthStore();
 
   const missingDetails = useMemo(() => {
     if (!isAuthenticated || !user) return false;
@@ -55,6 +55,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
 
   const {
     activeOverlay,
+    versionGateCleared,
     claimOverlay,
     releaseOverlay,
     markProfileResolved,
@@ -70,11 +71,16 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
   }, [isAuthenticated, resetQueue]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
-    if (disabled || isExcludedRoute || (typeof navigator !== "undefined" && !navigator.onLine)) {
+    if (!_hasHydrated || !isAuthenticated) return;
+    if (disabled || !versionGateCleared || isExcludedRoute) {
       setIsSheetOpen(false);
       releaseOverlay("profile");
-      if (disabled) markProfileResolved(true);
+      return;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsSheetOpen(false);
+      releaseOverlay("profile");
+      markProfileResolved(true);
       return;
     }
     if (!missingDetails) {
@@ -92,12 +98,20 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
     const t = window.setTimeout(() => {
       if (claimOverlay("profile")) {
         setIsSheetOpen(true);
-      } else {
-        markProfileResolved(true);
       }
     }, 1200);
     return () => window.clearTimeout(t);
-  }, [isAuthenticated, missingDetails, disabled, isExcludedRoute, claimOverlay, releaseOverlay, markProfileResolved]);
+  }, [
+    _hasHydrated,
+    isAuthenticated,
+    missingDetails,
+    disabled,
+    versionGateCleared,
+    isExcludedRoute,
+    claimOverlay,
+    releaseOverlay,
+    markProfileResolved,
+  ]);
 
   const handleLater = useCallback(() => {
     try {
@@ -109,7 +123,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
 
   useEffect(() => {
     const onOpen = () => {
-      if (!claimOverlay("profile")) return;
+      if (!claimOverlay("profile", { force: true })) return;
       setIsSheetOpen(true);
     };
     window.addEventListener("attendx-open-profile-prompt", onOpen);
@@ -193,7 +207,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
   };
 
   const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
-  if (!missingDetails || disabled || isExcludedRoute || isOffline || typeof document === "undefined") {
+  if (!missingDetails || disabled || !versionGateCleared || isExcludedRoute || isOffline || typeof document === "undefined") {
     return null;
   }
 
@@ -206,7 +220,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[92] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-md p-0 sm:p-4"
+            className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-md p-0 sm:p-4"
             onClick={handleLater}
           >
             <motion.form

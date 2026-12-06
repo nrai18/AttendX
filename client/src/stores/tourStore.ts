@@ -219,23 +219,29 @@ export const useTourStore = create<TourState>((set, get) => ({
 
   maybePromptTour: (mode = "onboarding", userMeta) => {
     try {
+      const queue = useOverlayQueueStore.getState();
+      if (!queue.versionGateCleared || !queue.profileResolved) {
+        return;
+      }
       // Prompt every new user AND any existing user who has never taken the app tour (Prisma: hasTakenAppTour === false)
       if (userMeta?.hasTakenAppTour !== false) {
-        useOverlayQueueStore.getState().markTourResolved(true);
+        queue.markTourResolved(true);
         return;
       }
       if (sessionStorage.getItem(SESSION_PROMPT_DISMISSED_KEY) === "1") {
-        useOverlayQueueStore.getState().markTourResolved(true);
+        queue.markTourResolved(true);
         return;
       }
       if (get().isEntryOpen || get().isTourActive) return;
-      if (!useOverlayQueueStore.getState().claimOverlay("tour")) return;
+      if (!queue.claimOverlay("tour")) return;
+      queue.markTourResolved(false);
       set({ isEntryOpen: true, isTourActive: false, stepIndex: 0, mode });
     } catch {}
   },
 
   openEntrySheet: (mode = "manual") => {
-    useOverlayQueueStore.getState().claimOverlay("tour");
+    const queue = useOverlayQueueStore.getState();
+    if (!queue.claimOverlay("tour", { force: true })) return;
     set({ isEntryOpen: true, isTourActive: false, stepIndex: 0, mode });
   },
 
@@ -250,6 +256,9 @@ export const useTourStore = create<TourState>((set, get) => ({
 
   startTour: (mode = "manual") => {
     try {
+      const queue = useOverlayQueueStore.getState();
+      queue.markTourResolved(false);
+      queue.claimOverlay("tour", { force: mode === "manual" });
       const authState = useAuthStore.getState();
       if (authState.user && authState.user.hasTakenAppTour !== true) {
         authState.setUser({ ...authState.user, hasTakenAppTour: true });

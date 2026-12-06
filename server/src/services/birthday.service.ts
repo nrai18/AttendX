@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma';
 import { EmailService } from './email.service';
 import { PushNotificationService } from './push_notification.service';
+import { maskEmail } from '../utils/logSanitizer';
 
 /**
  * Service handling birthday email logic.
@@ -86,7 +87,7 @@ export class BirthdayService {
     const recipients: string[] = [];
     for (const user of users) {
       if (user.email && user.name) {
-        console.log(`[BirthdayService] Sending birthday greeting to ${user.email} (${user.name})`);
+        console.log(`[BirthdayService] Sending birthday greeting to ${maskEmail(user.email)}`);
         await EmailService.sendBirthdayGreeting(user.email, user.name).catch(e => console.error(e));
 
         if (user.id) {
