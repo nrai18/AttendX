@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { Trash2, AlertTriangle, ShieldCheck, Loader2, X } from "lucide-react";
 import { useScrollLock } from "../../hooks/useScrollLock";
 import { SoundFX } from "../../utils/soundEffects";
@@ -20,19 +21,7 @@ export const ClearTimetableModal: React.FC<ClearTimetableModalProps> = ({
   const [isClearing, setIsClearing] = useState(false);
 
   
-  // Anti-scroll lock
-  React.useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
-
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
   const handleClear = async () => {
     SoundFX.warmUp();
@@ -47,9 +36,9 @@ export const ClearTimetableModal: React.FC<ClearTimetableModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-white/40 dark:bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-card border border-border rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/40 dark:bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="bg-card border border-border rounded-2xl w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="p-5 border-b border-border flex justify-between items-center bg-rose-500/5">
           <div className="flex items-center gap-3">
@@ -71,7 +60,7 @@ export const ClearTimetableModal: React.FC<ClearTimetableModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-4">
+        <div className="p-6 space-y-4 flex-1 min-h-0 overflow-y-auto">
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
             <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed font-medium">
@@ -118,6 +107,7 @@ export const ClearTimetableModal: React.FC<ClearTimetableModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

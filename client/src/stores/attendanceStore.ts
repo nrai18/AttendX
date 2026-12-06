@@ -80,6 +80,12 @@ let inFlightStatsPromise: Promise<void> | null = null;
 let lastStatsCompletedAt = 0;
 let needsFollowupStats = false;
 
+export const invalidateInFlightStats = () => {
+  fetchStatsSeq += 1;
+  lastStatsCompletedAt = 0;
+  inFlightStatsPromise = null;
+};
+
 if (typeof window !== "undefined") {
   window.addEventListener("attendance-updated", (evt: any) => {
     // Ignore passive read-sync broadcasts so in-flight /attendance/stats hydration never aborts itself on login
@@ -232,6 +238,7 @@ export const useAttendanceStore = create<AttendanceState>()(
         inFlightStatsPromise = null;
         lastStatsCompletedAt = 0;
         needsFollowupStats = false;
+        set({ isLoading: false });
       },
       resetAttendanceStore: () => {
         fetchStatsSeq += 1;
@@ -449,13 +456,13 @@ export const useAttendanceStore = create<AttendanceState>()(
                   hasActiveSemester: true,
                   activeSemesterId: activeSem.id,
                   targetPercentage: userTarget,
-                  subjects: early.mapped.length > 0 ? early.mapped : get().subjects,
-                  totalAttended: early.totSum > 0 ? early.attSum : get().totalAttended,
-                  totalClasses: early.totSum > 0 ? early.totSum : get().totalClasses,
+                  subjects: early.mapped,
+                  totalAttended: early.attSum,
+                  totalClasses: early.totSum,
                   overallPercentage:
                     early.totSum > 0
                       ? (early.attSum / early.totSum) * 100
-                      : get().overallPercentage,
+                      : 0,
                   simulationBounds: earlyPayload.bounds,
                   isLoading: false,
                 });
@@ -602,15 +609,20 @@ export const useAttendanceStore = create<AttendanceState>()(
               });
             }
 
-            // If subjects had valid data, calculate percentage; otherwise preserve previous valid store percentage!
+            // When statsRes is authoritative and no pending mutations exist, apply 0-class totals cleanly
+            const hasAuthoritativeStats = statsRes.status === "fulfilled" && !hasPendingMutations;
             const overallPercentage =
               totalClasses > 0
                 ? (totalAttended / totalClasses) * 100
-                : get().overallPercentage > 0
-                  ? get().overallPercentage
-                  : 0;
-            const finalAttended = totalClasses > 0 ? totalAttended : get().totalAttended;
-            const finalClasses = totalClasses > 0 ? totalClasses : get().totalClasses;
+                : hasAuthoritativeStats
+                  ? 0
+                  : get().overallPercentage > 0
+                    ? get().overallPercentage
+                    : 0;
+            const finalAttended =
+              totalClasses > 0 ? totalAttended : hasAuthoritativeStats ? 0 : get().totalAttended;
+            const finalClasses =
+              totalClasses > 0 ? totalClasses : hasAuthoritativeStats ? 0 : get().totalClasses;
 
             // 2. Process Detailed Attendance History Logs
             let historyLogs: AttendanceHistoryEntry[] = get().historyLogs || [];
@@ -808,13 +820,14 @@ export const useAttendanceStore = create<AttendanceState>()(
               );
             }
 
-            const userTarget = useAuthStore.getState().user?.targetAttendance || get().targetPercentage || 75;
+            const userTarget =
+              useAuthStore.getState().user?.targetAttendance ?? get().targetPercentage ?? 75;
             if (validSubs.length > 0) {
               validSubs = validSubs.map((s: any) => {
                 const sAtt = Number(s.attended) || 0;
                 const sTot = Number(s.total) || 0;
                 const sPct = sTot > 0 ? (sAtt / sTot) * 100 : Number(s.percentage) || 0;
-                const subTarget = Number(s.target) || userTarget;
+                const subTarget = s.target !== undefined && s.target !== null ? Number(s.target) : userTarget;
                 const canMiss =
                   sPct >= subTarget && subTarget > 0
                     ? Math.floor((sAtt - (subTarget / 100) * sTot) / (subTarget / 100))

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
 import { useScrollLock } from "../../hooks/useScrollLock";
@@ -275,9 +276,11 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200 font-sans">
-      <div className="relative w-full max-w-lg bg-card text-card-foreground border border-border/80 rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto space-y-5 transition-colors">
+  if (!isOpen || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200 font-sans">
+      <div className="relative w-full max-w-lg bg-card text-card-foreground border border-border/80 rounded-3xl p-4 sm:p-6 shadow-2xl flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] min-h-0 overflow-y-auto space-y-5 transition-colors">
         
         <div className="flex items-center justify-between border-b border-border/60 pb-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -336,15 +339,15 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
         )}
 
         <form onSubmit={handleCreate} className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4">
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-2">
                 Year
               </label>
               <select
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs cursor-pointer"
+                className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs cursor-pointer"
               >
                 <option value="1" className="bg-card text-foreground">1st Year</option>
                 <option value="2" className="bg-card text-foreground">2nd Year</option>
@@ -352,14 +355,14 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
                 <option value="4" className="bg-card text-foreground">4th Year</option>
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-2">
                 Semester
               </label>
               <select
                 value={semesterOption}
                 onChange={(e) => setSemesterOption(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs cursor-pointer"
+                className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs cursor-pointer"
               >
                 <option value={String(parseInt(year) * 2 - 1)} className="bg-card text-foreground">
                   Semester {parseInt(year) * 2 - 1}
@@ -371,8 +374,8 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4">
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-2">
                 Start Month
               </label>
@@ -380,11 +383,11 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
                 type="month"
                 value={startMonth}
                 onChange={(e) => setStartMonth(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
+                className="w-full min-w-0 px-2.5 sm:px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
                 required
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-2">
                 End Month
               </label>
@@ -392,7 +395,7 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
                 type="month"
                 value={endMonth}
                 onChange={(e) => setEndMonth(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
+                className="w-full min-w-0 px-2.5 sm:px-3.5 py-2.5 rounded-xl border border-border/70 bg-background text-foreground text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
                 required
               />
             </div>
@@ -460,6 +463,7 @@ export const CreateSemesterModal: React.FC<CreateSemesterModalProps> = ({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

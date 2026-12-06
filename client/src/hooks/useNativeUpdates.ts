@@ -70,6 +70,10 @@ export function useNativeUpdates() {
       setPhase("idle");
       setUpdateInfo(null);
       setIsSheetOpen(false);
+      setIsForcedUpdate(false);
+      setErrorMessage(null);
+      setVerifiedPath(null);
+      setProgress(null);
       return;
     }
     checkUpdates(false);
@@ -78,7 +82,10 @@ export function useNativeUpdates() {
   // Recover from "installing" state and check for updates on foreground resume (respects 10m GitHub cache + 24h snooze)
   useEffect(() => {
     if (!nativeUpdater.isAvailable()) return;
-    const handle = CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+    let disposed = false;
+    let resolvedHandle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (disposed) return;
       if (isActive) {
         const mgrPhase = UpdateManager.getPhase();
         if (mgrPhase === "downloading" || mgrPhase === "installing") {
@@ -89,9 +96,16 @@ export function useNativeUpdates() {
           checkUpdates(false);
         }
       }
-    });
+    }).then((h) => {
+      if (disposed) {
+        h.remove().catch(() => {});
+      } else {
+        resolvedHandle = h;
+      }
+    }).catch(() => {});
     return () => {
-      handle.then((h) => h.remove()).catch(() => {});
+      disposed = true;
+      resolvedHandle?.remove().catch(() => {});
     };
   }, [checkUpdates]);
 

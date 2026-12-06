@@ -7,7 +7,7 @@ import { nativeUpdater } from "./updater/nativeUpdater";
 import { useAttendanceStore } from '../stores/attendanceStore';
 import { useAssignmentStore } from '../stores/assignmentStore';
 import { useNotificationStore } from '../stores/notificationStore';
-import { useAuthStore } from '../stores/authStore';
+import { useAuthStore, getAuthEpoch } from '../stores/authStore';
 import { useCacheStore } from '../stores/cacheStore';
 import { useOfflineStore } from '../stores/offlineStore';
 import { api } from '../lib/api';
@@ -320,6 +320,17 @@ export class NotificationService {
     subValue?: string;
   } | null = null;
   private static unmuteTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  static resetSessionState(): void {
+    if (this.unmuteTimeoutId) {
+      clearTimeout(this.unmuteTimeoutId);
+      this.unmuteTimeoutId = null;
+    }
+    this.lastProactiveSyncAt = 0;
+    this.lastStatsSyncAt = 0;
+    this.inFlightProactiveSync = null;
+    this.lastAcademicFrequency = null;
+  }
 
   static async waitForStoreHydration(
     timeoutMs: number = 2000,
@@ -747,12 +758,14 @@ export class NotificationService {
 
   static async syncFcmToken(force = false) {
     if (!useAuthStore.getState().isAuthenticated) return;
+    const startEpoch = getAuthEpoch();
     const token = localStorage.getItem("fcm_token");
     if (token) {
       try {
         const lastSynced = localStorage.getItem(this.SYNCED_FCM_TOKEN_KEY);
         if (!force && lastSynced === token) return;
         const res = await api.patch("/users/me", { fcmToken: token });
+        if (getAuthEpoch() !== startEpoch || !useAuthStore.getState().isAuthenticated) return;
         if (!res?.data?._queued) {
           localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token);
           console.log(
@@ -954,8 +967,11 @@ export class NotificationService {
           sessionStorage.setItem("pending_push_route", url);
         } catch {}
         window.dispatchEvent(new CustomEvent("push_route", { detail: url }));
-        if (window.location.pathname !== url) {
-          window.history.pushState(null, "", url);
+        const targetUrl = new URL(url, window.location.origin);
+        const targetPathAndQuery = targetUrl.pathname + targetUrl.search;
+        const currentPathAndQuery = window.location.pathname + window.location.search;
+        if (currentPathAndQuery !== targetPathAndQuery) {
+          window.history.pushState(null, "", targetPathAndQuery);
           window.dispatchEvent(new PopStateEvent("popstate"));
         }
       } catch {
@@ -1294,16 +1310,22 @@ export class NotificationService {
     alreadyMuted: boolean = false,
   ) {
     if (isNaN(endTime.getTime())) return;
-    setScheduledUnmuteTime(endTime.getTime());
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      setScheduledUnmuteTime(endTime.getTime());
+      return;
+    }
 
     try {
       const cleanClassName = (className || "Class").trim();
 
       if (!alreadyMuted) {
         const ok = await mutePhone(endTime.getTime(), cleanClassName);
-        if (!ok) return;
+        if (!ok) {
+          setScheduledUnmuteTime(null);
+          return;
+        }
       }
+      setScheduledUnmuteTime(endTime.getTime());
 
       if (this.unmuteTimeoutId) {
         clearTimeout(this.unmuteTimeoutId);
@@ -1764,6 +1786,53 @@ export class NotificationService {
         await Promise.allSettled(prefetchTasks);
       }
 
+      // Prefetch 7-day agendas in parallel so cancelled/rescheduled/extra classes for upcoming days are known
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        const missingDayIsos: string[] = [];
+        for (let d = 0; d < 7; d++) {
+          const dayIso = formatLocalDate(addDays(startOfDay(new Date()), d));
+          if (!Array.isArray(useCacheStore.getState().today?.[dayIso]?.agenda)) {
+            missingDayIsos.push(dayIso);
+          }
+        }
+        if (missingDayIsos.length > 0) {
+          await Promise.allSettled(
+            missingDayIsos.map((dayIso) =>
+              api
+                .get(`/attendance/today?date=${dayIso}`, { silent: true, skipToast: true } as any)
+                .then((res) => {
+                  if (res?.data && Array.isArray(res.data.agenda)) {
+                    const prev = useCacheStore.getState().today || {};
+                    useCacheStore.getState().setCache("today", {
+                      ...prev,
+                      [dayIso]: {
+                        agenda: res.data.agenda,
+                        todayStatus: res.data.todayStatus || null,
+                      },
+                    });
+                  }
+                })
+                .catch(() => {})
+            )
+          );
+        }
+      }
+
+      const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+      let autoDndEnabled = true;
+      try {
+        if (localStorage.getItem("attendx_auto_dnd_if_granted") === "false") {
+          autoDndEnabled = false;
+        }
+      } catch {}
+      let scheduleNativeFn: ((opts: any) => Promise<boolean>) | null = null;
+      if (isAndroidNative) {
+        try {
+          const ringerMod = await import("../lib/ringer");
+          scheduleNativeFn = ringerMod.scheduleNativeClassReminder;
+        } catch {}
+      }
+
       const allSlots: any[] = Array.isArray(rawSlots)
         ? rawSlots
         : rawSlots?.slots || [];
@@ -2133,7 +2202,8 @@ export class NotificationService {
 
         // Merge date-specific Extra Classes & Cancelled/OFF overrides when cached (TodayPage / Widget / Offline)
         const cachedAgenda = useCacheStore.getState().today?.[currentIso]?.agenda;
-        const agendaList: any[] = Array.isArray(cachedAgenda) ? cachedAgenda : [];
+        const hasAuthoritativeAgenda = Array.isArray(cachedAgenda);
+        const agendaList: any[] = hasAuthoritativeAgenda ? cachedAgenda : [];
         const offItems = agendaList.filter((item) => {
           const st = String(item?.status || "").toLowerCase();
           return st === "off" || st === "cancelled";
@@ -2156,9 +2226,10 @@ export class NotificationService {
           ),
         );
         const isSlotMarkedOff = (s: any) =>
+          (hasAuthoritativeAgenda && agendaList.length === 0) ||
           offOrCancelledIds.has(String(s.id)) ||
           rescheduledOriginalSlotIds.has(String(s.id)) ||
-          (agendaList.length > 0 && agendaSlotIds.size > 0 && !agendaSlotIds.has(String(s.id))) ||
+          (hasAuthoritativeAgenda && !agendaSlotIds.has(String(s.id))) ||
           offOrCancelledKeys.has(
             `${s?.subjectId || s?.subject?.id || ""}_${String(s?.startTime || "").slice(0, 5)}`,
           );
@@ -2254,58 +2325,102 @@ export class NotificationService {
                 currentIso,
                 "headsup",
               );
-              notificationsToSchedule.push({
-                id: headsUpId,
-                title: `Upcoming (Heads Up): ${subjectName}`,
-                body: `Starts at ${timeStr} ${roomStr ? `| ${roomStr}` : ""}`,
-                largeBody: `\uD83D\uDCDA Class: ${subjectName}\n\u23F0 Time: ${timeStr} - ${endTimeStr || "TBD"}\n\uD83D\uDCCD Room: ${roomStr || "N/A"}\n\nHeads up: Your upcoming class starts soon. Tap below to mute your phone for this class.`,
-                summaryText: "Class Reminder",
-                smallIcon: "ic_stat_attendx",
-                largeIcon: "attendx_notification_icon",
-                iconColor: "#6366F1",
-                channelId: "class_alerts",
-                foreground: true,
-                actionTypeId: "CLASS_REMINDER_ACTIONS",
-                extra: {
-                  classTitle: subjectName,
-                  endTimeStr,
-                  startTimeStr,
+              const headsUpTitle = `Upcoming (Heads Up): ${subjectName}`;
+              const headsUpBody = `Starts at ${timeStr} ${roomStr ? `| ${roomStr}` : ""}`;
+              const headsUpLargeBody = `\uD83D\uDCDA Class: ${subjectName}\n\u23F0 Time: ${timeStr} - ${endTimeStr || "TBD"}\n\uD83D\uDCCD Room: ${roomStr || "N/A"}\n\nHeads up: Your upcoming class starts soon. Tap below to mute your phone for this class.`;
+              let scheduledNative = false;
+              if (scheduleNativeFn) {
+                scheduledNative = await scheduleNativeFn({
+                  id: headsUpId,
+                  title: headsUpTitle,
+                  body: headsUpBody,
+                  largeBody: headsUpLargeBody,
+                  summaryText: "Class Reminder",
+                  className: subjectName,
+                  triggerAtMs: headsUpTime.getTime(),
                   endTimeMs: calculatedEndMs,
-                  scheduledDate: currentIso,
-                },
-                schedule: { at: headsUpTime, allowWhileIdle: true },
-              });
+                  autoDndIfPermitted: false,
+                });
+              }
+              if (!scheduledNative) {
+                notificationsToSchedule.push({
+                  id: headsUpId,
+                  title: headsUpTitle,
+                  body: headsUpBody,
+                  largeBody: headsUpLargeBody,
+                  summaryText: "Class Reminder",
+                  smallIcon: "ic_stat_attendx",
+                  largeIcon: "attendx_notification_icon",
+                  iconColor: "#6366F1",
+                  channelId: "class_alerts",
+                  foreground: true,
+                  actionTypeId: "CLASS_REMINDER_ACTIONS",
+                  extra: {
+                    classTitle: subjectName,
+                    endTimeStr,
+                    startTimeStr,
+                    endTimeMs: calculatedEndMs,
+                    scheduledDate: currentIso,
+                  },
+                  schedule: { at: headsUpTime, allowWhileIdle: true },
+                });
+              }
               scheduledCount++;
             }
 
-            if (standardNotifyTime.getTime() > Date.now()) {
-              maxScheduledReminderMs = Math.max(maxScheduledReminderMs, standardNotifyTime.getTime());
+            const effectiveStandardNotifyTime =
+              standardNotifyTime.getTime() > Date.now()
+                ? standardNotifyTime
+                : classStartObj.getTime() > Date.now()
+                  ? classStartObj
+                  : null;
+            if (effectiveStandardNotifyTime) {
+              maxScheduledReminderMs = Math.max(maxScheduledReminderMs, effectiveStandardNotifyTime.getTime());
               const standardId = getNotificationIdForSlot(
                 slotId,
                 currentIso,
                 "standard",
               );
-              notificationsToSchedule.push({
-                id: standardId,
-                title: `Upcoming: ${subjectName}`,
-                body: `Starts at ${timeStr} ${roomStr ? `| ${roomStr}` : ""}`,
-                largeBody: `\uD83D\uDCDA Class: ${subjectName}\n\u23F0 Time: ${timeStr} - ${endTimeStr || "TBD"}\n\uD83D\uDCCD Room: ${roomStr || "N/A"}\n\nTap the action button below to instantly mute your phone for the duration of this class.`,
-                summaryText: "Class Reminder",
-                smallIcon: "ic_stat_attendx",
-                largeIcon: "attendx_notification_icon",
-                iconColor: "#6366F1",
-                channelId: "class_alerts",
-                foreground: true,
-                actionTypeId: "CLASS_REMINDER_ACTIONS",
-                extra: {
-                  classTitle: subjectName,
-                  endTimeStr,
-                  startTimeStr,
+              const stdTitle = `Upcoming: ${subjectName}`;
+              const stdBody = `Starts at ${timeStr} ${roomStr ? `| ${roomStr}` : ""}`;
+              const stdLargeBody = `\uD83D\uDCDA Class: ${subjectName}\n\u23F0 Time: ${timeStr} - ${endTimeStr || "TBD"}\n\uD83D\uDCCD Room: ${roomStr || "N/A"}\n\nTap the action button below to instantly mute your phone for the duration of this class.`;
+              let scheduledNative = false;
+              if (scheduleNativeFn) {
+                scheduledNative = await scheduleNativeFn({
+                  id: standardId,
+                  title: stdTitle,
+                  body: stdBody,
+                  largeBody: stdLargeBody,
+                  summaryText: "Class Reminder",
+                  className: subjectName,
+                  triggerAtMs: effectiveStandardNotifyTime.getTime(),
                   endTimeMs: calculatedEndMs,
-                  scheduledDate: currentIso,
-                },
-                schedule: { at: standardNotifyTime, allowWhileIdle: true },
-              });
+                  autoDndIfPermitted: autoDndEnabled,
+                });
+              }
+              if (!scheduledNative) {
+                notificationsToSchedule.push({
+                  id: standardId,
+                  title: stdTitle,
+                  body: stdBody,
+                  largeBody: stdLargeBody,
+                  summaryText: "Class Reminder",
+                  smallIcon: "ic_stat_attendx",
+                  largeIcon: "attendx_notification_icon",
+                  iconColor: "#6366F1",
+                  channelId: "class_alerts",
+                  foreground: true,
+                  actionTypeId: "CLASS_REMINDER_ACTIONS",
+                  extra: {
+                    classTitle: subjectName,
+                    endTimeStr,
+                    startTimeStr,
+                    endTimeMs: calculatedEndMs,
+                    scheduledDate: currentIso,
+                  },
+                  schedule: { at: effectiveStandardNotifyTime, allowWhileIdle: true },
+                });
+              }
               scheduledCount++;
             }
           }
@@ -3056,6 +3171,10 @@ export class NotificationService {
   }
 
   static async cancelAll(): Promise<void> {
+    if (this.unmuteTimeoutId) {
+      clearTimeout(this.unmuteTimeoutId);
+      this.unmuteTimeoutId = null;
+    }
     if (!Capacitor.isNativePlatform()) return;
     try {
       const { cancelAllNativeClassReminders } = await import("../lib/ringer");

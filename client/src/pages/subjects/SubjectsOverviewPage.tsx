@@ -67,7 +67,7 @@ export const SubjectsOverviewPage = () => {
   };
 
   const getForecastText = (stat: SubjectStats) => {
-    const target = Number(stat.target) || 75;
+    const target = Number(stat.target ?? 75);
     if (stat.total === 0) return { text: "No classes logged yet", icon: <TrendingUp className="w-4 h-4 text-muted-foreground" /> };
     
     // Calculate if we can skip the next class and stay above target

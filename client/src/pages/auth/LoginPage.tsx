@@ -385,7 +385,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
             navigate("/", { replace: true });
           }
         }}
-        className="absolute left-4 md:left-8 flex items-center gap-2 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:text-slate-50 z-20 transition-all duration-300 active:scale-90 hover:gap-3 cursor-pointer" style={{ top: "calc(env(safe-area-inset-top) + 16px)" }}
+        className="absolute left-4 md:left-8 flex items-center gap-2 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:hover:text-slate-50 z-20 transition-all duration-300 active:scale-90 hover:gap-3 cursor-pointer" style={{ top: "calc(env(safe-area-inset-top) + 16px)" }}
       >
         <ArrowLeft className="w-4 h-4 transition-transform duration-300" />
         Back
@@ -501,7 +501,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
                             <button
                               type="button"
                               onClick={() => setShowPassword(!showPassword)}
-                              className="absolute right-3 top-3 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:text-slate-50 transition-colors"
+                              className="absolute right-3 top-3 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
                             >
                               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                             </button>
@@ -594,7 +594,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
                     setConfirmPassword("");
                     setError(null);
                   }}
-                  className="text-sm text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:text-slate-50 flex items-center justify-center transition-colors h-11"
+                  className="text-sm text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:hover:text-slate-50 flex items-center justify-center transition-colors h-11"
                 >
                   <ArrowLeft className="w-4 h-4 mr-2" /> {isUserAuthenticated() ? "Back to Settings" : "Back to login"}
                 </button>
@@ -675,7 +675,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-3 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:text-slate-50 transition-colors"
+                      className="absolute right-3 top-3 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -684,7 +684,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
               </CardContent>
 
               <CardFooter className="flex flex-col space-y-4 pt-4">
-                <Button type="submit" disabled={loading} className="w-full bg-[#E63946] hover:bg-[#E63946]/90 text-slate-900 dark:text-slate-50 font-semibold h-11 rounded-xl transition-all duration-300 relative overflow-hidden group">
+                <Button type="submit" disabled={loading} className="preserve-dark w-full bg-[#E63946] hover:bg-[#E63946]/90 text-white font-semibold h-11 rounded-xl transition-all duration-300 relative overflow-hidden group">
                     <AnimatePresence mode="wait">
                       {loading && !googleLoading ? (
                         <motion.div
@@ -725,7 +725,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ initialForgotPassword = fa
                 <Button 
                   type="button" 
                   variant="outline" 
-                  className="w-full h-11 rounded-xl border-slate-300 dark:border-[#333333] hover:bg-slate-50 dark:bg-[#050505]/50 font-semibold text-slate-900 dark:text-slate-50 bg-transparent"
+                  className="w-full h-11 rounded-xl border-slate-300 dark:border-[#333333] hover:bg-slate-100 dark:hover:bg-[#050505]/50 font-semibold text-slate-900 dark:text-slate-50 bg-transparent"
                   onClick={handleGoogleLogin}
                   disabled={loading}
                 >

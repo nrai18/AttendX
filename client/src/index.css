@@ -199,6 +199,12 @@
   html.light button.bg-rose-600 *,
   html.light button.bg-rose-500,
   html.light button.bg-rose-500 *,
+  html.light button.bg-amber-500,
+  html.light button.bg-amber-500 *,
+  html.light button.bg-amber-600,
+  html.light button.bg-amber-600 *,
+  html.light button[class*="bg-[#E63946]"],
+  html.light button[class*="bg-[#E63946]"] *,
   html.light button.bg-purple-600,
   html.light button.bg-purple-600 * {
     color: #ffffff !important;

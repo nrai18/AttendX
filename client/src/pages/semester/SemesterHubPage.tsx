@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek, isSameMonth, isSameDay, addDays, isAfter, startOfDay, differenceInDays } from "date-fns";
 import { ChevronLeft, ChevronRight, Upload, Calendar as CalendarIcon, Loader2, Sparkles, AlertTriangle, ListFilter, AlignLeft, CalendarDays, Timer, CheckCircle2, Plus, Trash2, Palmtree, GraduationCap, MessageSquare } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -2068,23 +2069,23 @@ export const SemesterHubPage = () => {
 
       {/* Mobile Day Agenda Bottom Sheet */}
       <AnimatePresence>
-        {selectedMobileDate && (
+        {selectedMobileDate && typeof document !== "undefined" && createPortal(
           <>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedMobileDate(null)}
-              className="fixed inset-0 bg-background/80 backdrop-blur-sm z-[100] sm:hidden"
+              className="fixed inset-0 bg-background/80 backdrop-blur-sm z-[115] sm:hidden"
             />
             <motion.div
               {...modalSwipeHandlers}
               initial={{ opacity: 0, y: 100 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 100 }}
-              className="fixed bottom-0 left-0 right-0 bg-card border-t border-border rounded-t-3xl p-6 z-[101] shadow-2xl sm:hidden flex flex-col max-h-[80vh]"
+              className="fixed bottom-0 left-0 right-0 bg-card border-t border-border rounded-t-3xl p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-[116] shadow-2xl sm:hidden flex flex-col max-h-[85dvh]"
             >
-              <div className="w-12 h-1.5 bg-muted rounded-full mx-auto mb-6" />
+              <div className="w-12 h-1.5 bg-muted rounded-full mx-auto mb-6 shrink-0" />
               
               {(() => {
                 const dayDetails = sortDayDetailsChronologically(calendarData?.details?.[selectedMobileDate] || [], selectedMobileDate);
@@ -2099,7 +2100,7 @@ export const SemesterHubPage = () => {
                 const status = calendarData?.days?.[selectedMobileDate] || "not_marked";
                 
                 return (
-                  <div className="flex flex-col gap-4 overflow-y-auto">
+                  <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto">
                     <div className="flex justify-between items-center pb-3 border-b border-border">
                       <h3 className="text-xl font-bold text-foreground">
                         {format(parseLocalDate(selectedMobileDate), "MMMM d, yyyy")}
@@ -2193,7 +2194,8 @@ export const SemesterHubPage = () => {
                 );
               })()}
             </motion.div>
-          </>
+          </>,
+          document.body
         )}
       </AnimatePresence>
     </div>

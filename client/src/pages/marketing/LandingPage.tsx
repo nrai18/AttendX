@@ -171,7 +171,7 @@ export const LandingPage: React.FC = () => {
           </button>
           <Link to={getStartedTarget} onClick={() => setIsMobileMenuOpen(false)} className="text-[#48CAE4] mt-1 px-8 py-3.5 border border-[#48CAE4]/30 rounded-full hover:bg-[#48CAE4]/10 transition-colors">Get Started</Link>
           {!isAuthenticated && (
-            <Link to="/login" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white underline underline-offset-4">
+            <Link to="/login" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-mono uppercase tracking-widest text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white underline underline-offset-4">
               Already have an account? Log in
             </Link>
           )}
@@ -536,7 +536,7 @@ export const LandingPage: React.FC = () => {
           onClick={() => setIsDownloadModalOpen(false)}
         >
           <div 
-            className="w-full max-w-4xl bg-white dark:bg-[#0c0d12] border border-black/10 dark:border-neutral-800 text-black dark:text-white shadow-2xl p-4 sm:p-6 relative flex flex-col gap-4 sm:gap-5 max-h-[95vh] overflow-y-auto rounded-2xl"
+            className="w-full max-w-4xl bg-white dark:bg-[#0c0d12] border border-black/10 dark:border-neutral-800 text-black dark:text-white shadow-2xl p-4 sm:p-6 relative flex flex-col gap-4 sm:gap-5 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* MODAL HEADER */}

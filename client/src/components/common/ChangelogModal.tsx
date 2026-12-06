@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { APP_CHANGELOG, CURRENT_VERSION } from "../../lib/changelog";
 import { useScrollLock } from "../../hooks/useScrollLock";
 
@@ -24,21 +25,23 @@ export const ChangelogModal: React.FC<Props> = ({
     }
   }, [isOpen]);
 
-  if (!isOpen && !isVisible) return null;
+  if ((!isOpen && !isVisible) || typeof document === "undefined") return null;
 
   const targetVersion = version || CURRENT_VERSION;
   const changelog =
     APP_CHANGELOG.find((c) => c.version === targetVersion) || APP_CHANGELOG[0];
 
-  return (
+  return createPortal(
     <div
-      className={`fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-white/40 dark:bg-black/60 backdrop-blur-sm transition-opacity duration-300 p-0 sm:p-6 ${isOpen ? "opacity-100" : "opacity-0"}`}
+      className={`fixed inset-0 z-[115] flex items-center justify-center bg-black/60 backdrop-blur-sm transition-opacity duration-300 px-3 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] ${isOpen ? "opacity-100" : "opacity-0"}`}
+      onClick={onClose}
     >
       <div
-        className={`w-full min-h-screen sm:min-h-0 sm:h-auto sm:max-w-md bg-[#121212] sm:rounded-[2.5rem] flex flex-col shadow-2xl transition-transform duration-300 my-auto ${isOpen ? "transform translate-y-0 scale-100" : "transform translate-y-8 scale-95"}`}
+        onClick={(e) => e.stopPropagation()}
+        className={`preserve-dark w-full max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-w-md bg-[#121212] rounded-3xl sm:rounded-[2.5rem] flex flex-col shadow-2xl transition-transform duration-300 overflow-hidden border border-white/10 ${isOpen ? "transform translate-y-0 scale-100" : "transform translate-y-8 scale-95"}`}
       >
         {/* Header matching Nothing OS */}
-        <div className="pt-12 pb-6 px-8 shrink-0">
+        <div className="pt-8 pb-5 px-6 sm:px-8 shrink-0">
           <div className="w-6 h-10 border-2 border-white/20 rounded-md mb-6 flex flex-col items-center justify-end p-1">
             <div className="w-3 h-3 bg-blue-500 rounded-sm"></div>
           </div>
@@ -54,7 +57,7 @@ export const ChangelogModal: React.FC<Props> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-8 pb-8 space-y-8 scrollbar-hide">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 sm:px-8 pb-6 space-y-6 scrollbar-hide">
           {changelog.sections.map((section, idx) => (
             <div key={idx} className="space-y-4">
               <h3 className="text-[0.9rem] font-bold text-white tracking-wide">
@@ -109,6 +112,7 @@ export const ChangelogModal: React.FC<Props> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

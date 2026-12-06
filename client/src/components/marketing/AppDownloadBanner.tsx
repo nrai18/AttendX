@@ -43,7 +43,7 @@ export const AppDownloadBanner: React.FC<AppDownloadBannerProps> = ({
   }, [downloadUrl]);
 
   return (
-    <div className="relative w-full rounded-2xl overflow-hidden bg-[#07110c] border border-emerald-500/20 select-none text-white">
+    <div className="preserve-dark relative w-full rounded-2xl overflow-hidden bg-[#07110c] border border-emerald-500/20 select-none text-white">
       {/* Subtle architectural hairline grid */}
       <div
         className="pointer-events-none absolute inset-0 opacity-[0.16]"

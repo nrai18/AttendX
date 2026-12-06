@@ -1621,8 +1621,8 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
             transition={{ type: "spring", damping: 22, stiffness: 280 }}
             className={`chatbot-window fixed z-50 flex flex-col bg-white dark:bg-[#0c0d0e] border border-slate-200/90 dark:border-white/15 shadow-2xl shadow-black/25 overflow-hidden text-foreground ${
               isExpanded
-                ? "bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[680px] h-[88vh] max-h-[780px] rounded-none"
-                : "bottom-24 md:bottom-20 right-4 sm:right-6 w-[calc(100vw-2rem)] sm:w-[440px] h-[80vh] max-h-[620px] rounded-none"
+                ? "bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[680px] h-[calc(88dvh-env(safe-area-inset-top,0px))] max-h-[780px] rounded-none"
+                : "bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-20 right-4 sm:right-6 w-[calc(100vw-2rem)] sm:w-[440px] h-[calc(76dvh-env(safe-area-inset-bottom,0px))] max-h-[620px] rounded-none"
             }`}
           >
             {/* Header with Solid Opaque Top Bar */}
@@ -1692,7 +1692,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
             )}
 
             {/* Main Content Area */}
-            <div className="flex-1 overflow-y-auto bg-white dark:bg-[#0c0d0e]">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-white dark:bg-[#0c0d0e]">
               {messages.length === 0 ? (
                 <motion.div 
                   initial="hidden"

@@ -157,6 +157,10 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
         hideResultsUntilClosed,
         allowVoteChange,
       });
+      if ((res.data as any)?._queued || !res.data?.id) {
+        toast.error("Live network required to publish a poll.");
+        return;
+      }
       hapticSuccess();
       onCreated(res.data);
       resetForm();
@@ -179,7 +183,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-[#0d0e11] border border-neutral-200 dark:border-neutral-800 rounded-3xl p-5 sm:p-6 w-full max-w-lg max-h-[88vh] overflow-y-auto shadow-2xl space-y-5 animate-in zoom-in-95 duration-200"
+        className="bg-white dark:bg-[#0d0e11] border border-neutral-200 dark:border-neutral-800 rounded-3xl p-5 sm:p-6 w-full max-w-lg max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto shadow-2xl space-y-5 animate-in zoom-in-95 duration-200"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-bold text-neutral-900 dark:text-slate-100">

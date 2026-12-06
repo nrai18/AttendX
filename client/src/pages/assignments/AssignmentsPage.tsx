@@ -138,7 +138,7 @@ export function AssignmentsPage() {
           <h1 className="text-3xl font-bold">Assignments</h1>
           <button 
             onClick={() => setIsAddOpen(true)}
-            className="p-3 bg-[#E63946] text-slate-50 rounded-none border-2 border-[#E63946] hover:bg-[#E63946]/90 transition-all shadow-[4px_4px_0_0_rgba(230,57,70,0.3)] font-bold active:translate-y-0.5"
+            className="preserve-dark p-3 bg-[#E63946] text-white rounded-none border-2 border-[#E63946] hover:bg-[#E63946]/90 transition-all shadow-[4px_4px_0_0_rgba(230,57,70,0.3)] font-bold active:translate-y-0.5"
             aria-label="Add Assignment"
           >
             <Plus size={24} />
@@ -230,7 +230,7 @@ export function AssignmentsPage() {
                       onClick={() => handleToggle(assignment.id, isCompleted)}
                       className={`mt-1 flex-shrink-0 w-6 h-6 rounded-none border-2 flex items-center justify-center transition-all ${
                         isCompleted 
-                          ? "bg-[#E63946] border-[#E63946] text-white" 
+                          ? "preserve-dark bg-[#E63946] border-[#E63946] text-white" 
                           : "border-slate-300 dark:border-[#333333] hover:border-[#E63946]/50 bg-white dark:bg-[#111111]"
                       } ${isFlying ? "opacity-60 cursor-not-allowed" : ""}`}
                       aria-label={isCompleted ? "Mark incomplete" : "Mark complete"}

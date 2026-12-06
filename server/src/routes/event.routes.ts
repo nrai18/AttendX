@@ -7,7 +7,21 @@ import { authenticate } from "../middleware/authenticate";
 const router = Router();
 const upload = multer({ 
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 } // 5MB limit
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+  fileFilter: (_req, file, cb) => {
+    const allowed = new Set([
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "image/jpg",
+      "image/webp",
+    ]);
+    if (allowed.has((file.mimetype || "").toLowerCase())) {
+      cb(null, true);
+    } else {
+      cb(new Error("Unsupported file type. Only PDF, PNG, JPEG, or WEBP files are allowed."));
+    }
+  }
 });
 
 router.use(authenticate);

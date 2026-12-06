@@ -85,6 +85,26 @@ const POLL_INCLUDE = {
 };
 
 export class ClassroomPollService {
+  private static async countActiveMembers(classroomId: string, deniedPosterIds?: string[] | null): Promise<number> {
+    let deniedList = deniedPosterIds;
+    if (!deniedList) {
+      const c = await prisma.classroom.findUnique({
+        where: { id: classroomId },
+        select: { deniedPosterIds: true },
+      });
+      deniedList = c?.deniedPosterIds || [];
+    }
+    const removedIds = (deniedList || [])
+      .filter((id): id is string => typeof id === "string" && id.startsWith("removed:"))
+      .map((id) => id.slice("removed:".length));
+    return prisma.classroomMember.count({
+      where: {
+        classroomId,
+        ...(removedIds.length > 0 ? { userId: { notIn: removedIds } } : {}),
+      },
+    });
+  }
+
   private static async getMembershipContext(userId: string, classroomId: string) {
     const member = await prisma.classroomMember.findUnique({
       where: {
@@ -112,11 +132,17 @@ export class ClassroomPollService {
       throw err;
     }
 
+    const deniedList = member.classroom.deniedPosterIds || [];
+    if (deniedList.includes(`removed:${userId}`)) {
+      const err = new Error("You have been removed from this classroom");
+      (err as any).status = 403;
+      throw err;
+    }
+
     const isCrOrAdmin =
       member.role === "admin" || member.classroom.createdById === userId;
     const perm = member.classroom.broadcastPermission || "admins";
     const allowedList = member.classroom.allowedPosterIds || [];
-    const deniedList = member.classroom.deniedPosterIds || [];
 
     let canPost = false;
     if (isCrOrAdmin) {
@@ -390,7 +416,7 @@ export class ClassroomPollService {
         },
         include: POLL_INCLUDE,
       }),
-      prisma.classroomMember.count({ where: { classroomId } }),
+      this.countActiveMembers(classroomId, classroom.deniedPosterIds),
     ]);
 
     const className = classroom.section
@@ -475,23 +501,23 @@ export class ClassroomPollService {
       throw err;
     }
 
-    if (!poll.allowVoteChange) {
-      const existingCount = await prisma.classroomPollVote.count({
-        where: { pollId: poll.id, userId },
-      });
-      if (existingCount > 0) {
-        const err = new Error("Your vote is locked for this poll");
-        (err as any).status = 403;
-        throw err;
-      }
-      if (uniqueSelected.length === 0) {
-        const err = new Error("Select at least one option");
-        (err as any).status = 400;
-        throw err;
-      }
+    if (!poll.allowVoteChange && uniqueSelected.length === 0) {
+      const err = new Error("Select at least one option");
+      (err as any).status = 400;
+      throw err;
     }
 
     await prisma.$transaction(async (tx) => {
+      if (!poll.allowVoteChange) {
+        const existingCount = await tx.classroomPollVote.count({
+          where: { pollId: poll.id, userId },
+        });
+        if (existingCount > 0) {
+          const err = new Error("Your vote is locked for this poll");
+          (err as any).status = 403;
+          throw err;
+        }
+      }
       await tx.classroomPollVote.deleteMany({
         where: { pollId: poll.id, userId },
       });
@@ -511,7 +537,7 @@ export class ClassroomPollService {
         where: { id: poll.id },
         include: POLL_INCLUDE,
       }),
-      prisma.classroomMember.count({ where: { classroomId } }),
+      this.countActiveMembers(classroomId, classroom.deniedPosterIds),
     ]);
 
     return this.formatPoll(freshPoll, userId, isCrOrAdmin, totalMembers);
@@ -546,9 +572,7 @@ export class ClassroomPollService {
       throw err;
     }
 
-    const totalMembers = await prisma.classroomMember.count({
-      where: { classroomId },
-    });
+    const totalMembers = await this.countActiveMembers(classroomId, classroom.deniedPosterIds);
 
     const alreadyClosed =
       Boolean(poll.stoppedAt) ||
@@ -635,7 +659,7 @@ export class ClassroomPollService {
           },
         },
       }),
-      prisma.classroomMember.count({ where: { classroomId } }),
+      this.countActiveMembers(classroomId),
     ]);
 
     if (!poll) {

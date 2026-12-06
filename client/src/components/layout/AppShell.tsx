@@ -118,7 +118,7 @@ export const AppShell: React.FC<AppShellProps> = ({ title, onAddClick }) => {
   }, [isSettings, isToday, isTimetable, isPredictive, isCalendar, isClassrooms]);
 
   return (
-    <div className={`${isWrapReplay ? "h-[100dvh] overflow-hidden" : "min-h-screen"} ${isClassrooms ? "bg-white dark:bg-[#000000]" : isWrapOrWhatsNew ? "preserve-dark bg-[#0d0e0d] text-white" : isSemester ? "theme-peakpath bg-transparent" : isSettings ? "bg-transparent" : isReports ? "bg-[#FDF8F5] dark:bg-[#1A090C]" : "bg-transparent"} text-foreground flex flex-col md:flex-row antialiased ${isClassrooms ? "selection:bg-white selection:text-black" : isSettings || isSemester ? "selection:bg-primary text-primary-foreground" : "selection:bg-[#74313A] selection:text-white"}`}>
+    <div className={`${isWrapReplay ? "h-[100dvh] overflow-hidden" : "min-h-screen"} ${isClassrooms ? "bg-white dark:bg-[#000000]" : isWrapOrWhatsNew ? "preserve-dark bg-[#0d0e0d] text-white" : isSemester ? "theme-peakpath bg-transparent" : isSettings ? "bg-transparent" : isReports ? "bg-[#FDF8F5] dark:bg-[#1A090C]" : "bg-transparent"} text-foreground flex flex-col md:flex-row antialiased ${isClassrooms ? "selection:bg-white selection:text-black" : isSettings || isSemester ? "selection:bg-primary selection:text-primary-foreground" : "selection:bg-[#74313A] selection:text-white"}`}>
       {/* Sidebar for Desktop */}
       {!isWrapReplay && <Sidebar />}
 

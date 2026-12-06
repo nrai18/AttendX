@@ -35,6 +35,9 @@ export const api = axios.create({
 
 // In-flight GET request deduplication: collapses identical concurrent GET calls into 1 network roundtrip
 const inFlightGetRequests = new Map<string, Promise<any>>();
+export function clearInFlightGetRequests() {
+  inFlightGetRequests.clear();
+}
 const originalGet = api.get.bind(api);
 (api as any).get = function <T = any, R = AxiosResponse<T>, D = any>(url: string, config?: AxiosRequestConfig<D>): Promise<R> {
   if (config?.responseType === 'blob') {
@@ -48,7 +51,7 @@ const originalGet = api.get.bind(api);
   const latHdr = (config?.headers as any)?.['x-attendx-lat'] || '';
   const lonHdr = (config?.headers as any)?.['x-attendx-lon'] || '';
   const coordKey = latHdr || lonHdr ? `@${latHdr},${lonHdr}` : '';
-  const cacheKey = `${url}?${paramKey}${coordKey}`;
+  const cacheKey = `${getAuthEpoch()}:${url}?${paramKey}${coordKey}`;
 
   const callerSignal = config?.signal;
 
@@ -303,11 +306,16 @@ api.interceptors.request.use(
               throw firstErr;
             }
           }
-          token = response.data.accessToken;
-          const { refreshToken } = response.data;
-          useAuthStore.getState().setAccessToken(token);
-          if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
-          processQueue(null, token);
+          if (getAuthEpoch() !== requestEpoch) {
+            processQueue(new Error("Auth state changed during refresh"), null);
+            token = useAuthStore.getState().accessToken;
+          } else {
+            token = response.data.accessToken;
+            const { refreshToken } = response.data;
+            useAuthStore.getState().setAccessToken(token);
+            if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
+            processQueue(null, token);
+          }
         } catch (error: any) {
           processQueue(error, null);
           const isNetworkError = !error.response || error.response.status === 0 || error.response.status >= 500 || error.code === 'ECONNABORTED' || error.message === 'Network Error' || (error.message && error.message.toLowerCase().includes('timeout'));
@@ -460,6 +468,16 @@ api.interceptors.response.use(
           }
         }
 
+        if (getAuthEpoch() !== refreshStartEpoch) {
+          processQueue(new Error("Auth state changed during refresh"), null);
+          const fresh = useAuthStore.getState().accessToken;
+          if (fresh) {
+            originalRequest.headers.Authorization = `Bearer ${fresh}`;
+            return api(originalRequest);
+          }
+          return Promise.reject(new Error("Session changed"));
+        }
+
         const { accessToken, refreshToken } = response.data;
         useAuthStore.getState().setAccessToken(accessToken);
         if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
@@ -525,6 +543,7 @@ api.interceptors.response.use(
             parsedData.oldPassword !== undefined),
       );
       const isOnlineOnlyEndpoint =
+        Boolean((originalRequest as any)?._skipAuthRefresh) ||
         isFormDataPayload ||
         hasPasswordPayload ||
         urlPathOnly.includes("/transfer/") ||
@@ -539,6 +558,7 @@ api.interceptors.response.use(
         urlPathOnly.includes("/users/sessions") ||
         urlPathOnly.includes("/users/reset-") ||
         (methodUpper === "DELETE" && urlPathOnly === "/users/me") ||
+        urlPathOnly.includes("/polls") ||
         urlPathOnly.includes("/classrooms/join") ||
         urlPathOnly.includes("/classrooms/create") ||
         urlPathOnly.includes("/semesters/transition");

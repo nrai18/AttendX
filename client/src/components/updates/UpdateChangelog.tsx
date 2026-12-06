@@ -196,7 +196,7 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
           return (
             <div
               key={idx}
-              className="py-2.5 px-3.5 rounded-2xl bg-white/60 dark:bg-white/[0.05] backdrop-blur-md border border-slate-900/10 dark:border-white/10 flex items-center gap-2.5 shadow-xs min-w-0"
+              className="py-2.5 px-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 flex items-center gap-2.5 shadow-xs min-w-0"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
               <div className="flex-1 min-w-0 text-slate-900 dark:text-slate-50 leading-snug break-words">

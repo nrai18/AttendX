@@ -51,26 +51,30 @@ export class DocumentController {
 
       const safeDisplayName = encodeURIComponent(String(doc.name || 'document').replace(/[\r\n]/g, ''));
 
+      const { sanitizeDownloadMimeType } = require('../utils/fileValidation');
+      const safeMime = sanitizeDownloadMimeType(doc.mimeType);
+
       // Return database stored binary buffer with explicit Content-Length
       if (doc.fileData) {
         const binaryBuffer = Buffer.from(doc.fileData);
         res.setHeader('Content-Disposition', `attachment; filename="${safeDisplayName}"`);
-        res.setHeader('Content-Type', doc.mimeType);
+        res.setHeader('Content-Type', safeMime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Length', binaryBuffer.length);
         return res.end(binaryBuffer);
       }
 
       // Fallback to disk storage (legacy) with strict basename + directory containment check
-      const uploadsDir = path.resolve(process.cwd(), 'uploads');
-      const safeFilename = path.basename(String(doc.fileUrl || '').replace(/^\/+uploads\/+/, ''));
-      const filePath = path.resolve(uploadsDir, safeFilename);
+      const { resolveSafeUploadPath } = require('../utils/fileValidation');
+      const filePath = resolveSafeUploadPath(doc.fileUrl);
 
-      if (!safeFilename || !filePath.startsWith(uploadsDir + path.sep) || !fs.existsSync(filePath)) {
+      if (!filePath || !fs.existsSync(filePath)) {
         return res.status(404).json({ message: 'File not found on disk or database' });
       }
 
       res.setHeader('Content-Disposition', `attachment; filename="${safeDisplayName}"`);
-      res.setHeader('Content-Type', doc.mimeType);
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       
       const fileStream = fs.createReadStream(filePath);
       fileStream.pipe(res);
@@ -99,10 +103,9 @@ export class DocumentController {
       if (doc.fileUrl.startsWith('/uploads/')) {
         try {
           const fsPromises = require('fs/promises');
-          const uploadsDir = path.resolve(process.cwd(), 'uploads');
-          const safeFilename = path.basename(doc.fileUrl.replace(/^\/+uploads\/+/, ''));
-          const filePath = path.resolve(uploadsDir, safeFilename);
-          if (safeFilename && filePath.startsWith(uploadsDir + path.sep)) {
+          const { resolveSafeUploadPath } = require('../utils/fileValidation');
+          const filePath = resolveSafeUploadPath(doc.fileUrl);
+          if (filePath) {
             await fsPromises.unlink(filePath).catch((e: any) => {
               if (e.code !== 'ENOENT') console.error("Failed to delete physical file:", e);
             });

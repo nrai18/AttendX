@@ -209,7 +209,7 @@ export const PollVotesModal: React.FC<PollVotesModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-[#0d0e11] border border-neutral-200 dark:border-neutral-800 rounded-3xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200"
+        className="bg-white dark:bg-[#0d0e11] border border-neutral-200 dark:border-neutral-800 rounded-3xl w-full max-w-lg max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200"
       >
         {/* Top Bar */}
         <div className="px-5 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0">
@@ -406,6 +406,11 @@ export const PollVotesModal: React.FC<PollVotesModalProps> = ({
                               <img
                                 src={voter.avatarUrl}
                                 alt={voter.name}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  e.currentTarget.onerror = null;
+                                  e.currentTarget.src = `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(voter.name || voter.id)}`;
+                                }}
                                 className="w-8 h-8 rounded-full object-cover shrink-0"
                               />
                             ) : (

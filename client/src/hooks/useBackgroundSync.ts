@@ -1,72 +1,83 @@
 import { useEffect, useRef } from 'react';
 import { api } from '../lib/api';
-import { useAuthStore } from '../stores/authStore';
+import { useAuthStore, getAuthEpoch } from '../stores/authStore';
 import { useCacheStore } from '../stores/cacheStore';
 import { useOfflineStore } from '../stores/offlineStore';
 
 export const useBackgroundSync = () => {
   const { isAuthenticated } = useAuthStore();
-  const isOnline = navigator.onLine;
+  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const hasSynced = useRef(false);
 
   useEffect(() => {
-    // Only run once per session when authenticated and online
-    if (isAuthenticated && isOnline && !hasSynced.current) {
-      hasSynced.current = true;
+    if (!isAuthenticated) {
+      hasSynced.current = false;
+      return;
+    }
+    if (!isOnline || hasSynced.current) return;
 
-      const performSync = async () => {
+    hasSynced.current = true;
+    let cancelled = false;
+    const startAuthEpoch = getAuthEpoch();
+
+    const performSync = async () => {
+      if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
+      try {
+        console.log("[BackgroundSync] Starting global offline pre-fetch...");
+
+        // 0. Flush any pending offline mutations first
         try {
-          console.log("[BackgroundSync] Starting global offline pre-fetch...");
+          await useOfflineStore.getState().flushQueue();
+        } catch (e) {
+          console.error("Failed to flush offline queue", e);
+        }
+        if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
 
-          // 0. Flush any pending offline mutations first
-          try {
-            await useOfflineStore.getState().flushQueue();
-          } catch (e) {
-            console.error("Failed to flush offline queue", e);
-          }
+        const syncStartVersion = useCacheStore.getState().mutationVersion;
 
-          const syncStartVersion = useCacheStore.getState().mutationVersion;
+        // 1. Fetch active semester & subjects
+        const [semRes, subjRes] = await Promise.all([
+          api.get("/semesters/active"),
+          api.get("/subjects"),
+        ]);
+        if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
+        if (useCacheStore.getState().mutationVersion !== syncStartVersion) return;
 
-          // 1. Fetch active semester & subjects
-          const [semRes, subjRes] = await Promise.all([
-            api.get("/semesters/active"),
-            api.get("/subjects"),
+        const activeSemester = semRes.data;
+        const allSubjects = Array.isArray(subjRes.data) ? subjRes.data : (subjRes.data?.subjects || []);
+        useCacheStore.getState().setCache("subjects_overview", allSubjects);
+
+        if (activeSemester) {
+          const activeSubjects = allSubjects.filter((s: any) => s.semesterId === activeSemester.id);
+          // 2. Fetch timetable (Active + Archived) and semester events
+          const [ttRes, archivedRes, eventsRes] = await Promise.all([
+            api.get(`/timetable/${activeSemester.id}`),
+            api.get(`/timetable/semester/${activeSemester.id}/archived`),
+            api.get(`/events?semesterId=${activeSemester.id}`).catch(() => ({ data: null })),
           ]);
-          if (useCacheStore.getState().mutationVersion !== syncStartVersion) return;
+          if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
 
-          const activeSemester = semRes.data;
-          const allSubjects = Array.isArray(subjRes.data) ? subjRes.data : (subjRes.data?.subjects || []);
-          useCacheStore.getState().setCache("subjects_overview", allSubjects);
-
-          if (activeSemester) {
-            const activeSubjects = allSubjects.filter((s: any) => s.semesterId === activeSemester.id);
-            // 2. Fetch timetable (Active + Archived) and semester events
-            const [ttRes, archivedRes, eventsRes] = await Promise.all([
-              api.get(`/timetable/${activeSemester.id}`),
-              api.get(`/timetable/semester/${activeSemester.id}/archived`),
-              api.get(`/events?semesterId=${activeSemester.id}`).catch(() => ({ data: null })),
-            ]);
-
-            if (useCacheStore.getState().mutationVersion === syncStartVersion) {
-              useCacheStore.getState().setCache("timetable", {
-                activeSemester: activeSemester,
-                subjects: activeSubjects,
-                slots: ttRes.data,
-                archivedSlots: archivedRes.data,
+          if (useCacheStore.getState().mutationVersion === syncStartVersion) {
+            useCacheStore.getState().setCache("timetable", {
+              activeSemester: activeSemester,
+              subjects: activeSubjects,
+              slots: ttRes.data,
+              archivedSlots: archivedRes.data,
+            });
+            if (Array.isArray(eventsRes?.data)) {
+              useCacheStore.getState().setCache("semester", {
+                activeSemester,
+                events: eventsRes.data,
               });
-              if (Array.isArray(eventsRes?.data)) {
-                useCacheStore.getState().setCache("semester", {
-                  activeSemester,
-                  events: eventsRes.data,
-                });
-              }
             }
           }
+        }
 
-          // 3. Fetch all logs (Overall)
-          const logsStartVersion = useCacheStore.getState().mutationVersion;
-          const logsRes = await api.get("/attendance/logs?subjectId=all");
-          if (useCacheStore.getState().mutationVersion === logsStartVersion) {
+        // 3. Fetch all logs (Overall)
+        const logsStartVersion = useCacheStore.getState().mutationVersion;
+        const logsRes = await api.get("/attendance/logs?subjectId=all");
+        if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
+        if (useCacheStore.getState().mutationVersion === logsStartVersion) {
             const existingLogsCache = useCacheStore.getState().subject_logs || {};
             const newLogsCache: Record<string, any> = { ...existingLogsCache, "all": logsRes.data, "overall": logsRes.data };
 
@@ -117,9 +128,11 @@ export const useBackgroundSync = () => {
           }
 
           for (const m of Array.from(monthsToFetch)) {
+            if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
             try {
               const monthStartVer = useCacheStore.getState().mutationVersion;
               const calRes = await api.get(`/attendance/calendar?month=${m}`);
+              if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
               if (useCacheStore.getState().mutationVersion === monthStartVer) {
                 const existingCalCache = useCacheStore.getState().calendar || {};
                 useCacheStore.getState().setCache("calendar", { ...existingCalCache, [m]: calRes.data });
@@ -129,10 +142,13 @@ export const useBackgroundSync = () => {
             }
           }
 
+          if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
           console.log("[BackgroundSync] Global pre-fetch complete!");
           import("../services/NotificationService")
             .then(({ NotificationService }) => {
-              NotificationService.scheduleAllProactiveNotifications().catch(() => {});
+              if (!cancelled && getAuthEpoch() === startAuthEpoch) {
+                NotificationService.scheduleAllProactiveNotifications().catch(() => {});
+              }
             })
             .catch(() => {});
         } catch (err) {
@@ -142,7 +158,10 @@ export const useBackgroundSync = () => {
       };
 
       // Delay sync slightly to prioritize immediate user-facing API calls on app load
-      setTimeout(performSync, 3000);
-    }
-  }, [isAuthenticated]);
+      const timer = setTimeout(performSync, 3000);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+  }, [isAuthenticated, isOnline]);
 };

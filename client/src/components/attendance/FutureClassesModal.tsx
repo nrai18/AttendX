@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { X, Calendar as CalendarIcon, CheckCircle2, XCircle } from "lucide-react";
 
 interface FutureBreakdown {
@@ -26,7 +27,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
   dateOverrides = {},
   onOverrideChange
 }) => {
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
   let totalPresent = 0;
   let totalAbsent = 0;
@@ -46,9 +47,15 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
   const loggedItems = safeBreakdown.filter(b => b.type === 'LOGGED');
   const simulatedItems = safeBreakdown.filter(b => b.type !== 'LOGGED');
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-white/40 dark:bg-black/60 backdrop-blur-md">
-      <div className="bg-white/60 dark:bg-black/60 backdrop-blur-2xl w-full max-w-md rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.12)] overflow-hidden border border-white/40 dark:border-white/10 flex flex-col max-h-[80vh]">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[110] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/40 dark:bg-black/60 backdrop-blur-md"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white/95 dark:bg-black/85 backdrop-blur-2xl w-full max-w-md rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.12)] overflow-hidden border border-slate-200 dark:border-white/10 flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]"
+      >
         
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-black/10 dark:border-white/10 bg-white/30 dark:bg-black/30">
@@ -81,7 +88,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
         </div>
 
         {/* List */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-6 bg-transparent">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-6 bg-transparent">
           {safeBreakdown.length === 0 ? (
             <p className="text-center text-sm text-slate-500 dark:text-slate-400 py-8">No scheduled classes found.</p>
           ) : (
@@ -208,6 +215,7 @@ export const FutureClassesModal: React.FC<FutureClassesModalProps> = ({
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

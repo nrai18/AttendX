@@ -6,6 +6,7 @@ import { CacheService } from "../services/cache.service";
 import { TemplateEventService } from "../services/template_event.service";
 import { AcademicTemplateService } from "../services/academic_template.service";
 import { prisma } from "../lib/prisma";
+import { detectValidatedDocument } from "../utils/fileValidation";
 
 export class EventController {
   static async getEvents(req: AuthenticatedRequest, res: Response) {
@@ -36,11 +37,15 @@ export class EventController {
     if (!semesterId) {
       return res.status(400).json({ error: "Missing semesterId" });
     }
+    const detected = detectValidatedDocument(req.file.buffer);
+    if (!detected) {
+      return res.status(400).json({ error: "Unsupported or corrupted file. Only valid PDF, PNG, JPEG, or WEBP files are allowed." });
+    }
     try {
       // Use the fast Gemini-powered RAG service instead of the slow Python ML server
       const events = await CalendarRagService.extractEventsFromDocument(
         req.file.buffer,
-        req.file.mimetype
+        detected.mimeType
       );
       
       if (Array.isArray(events)) {
@@ -149,9 +154,10 @@ export class EventController {
       semesterId = activeSem.id;
     }
     try {
+      const dateKey = date || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
       const status = await CacheService.getOrSet(
         userId,
-        `events:todayStatus:${semesterId}:${date || "today"}`,
+        `events:todayStatus:${semesterId}:${dateKey}`,
         () => EventService.getTodayStatus(userId, semesterId as string, date as string)
       );
       res.json(status);

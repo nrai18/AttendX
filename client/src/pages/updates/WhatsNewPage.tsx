@@ -148,6 +148,10 @@ export const WhatsNewPage: React.FC = () => {
               src={localAvatarUrl}
               alt={user?.name || "Student"}
               referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(user?.name || "U")}`;
+              }}
               className="w-11 h-11 rounded-full object-cover border border-[#b7f357]/40 shrink-0"
             />
           ) : (

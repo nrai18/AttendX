@@ -19,8 +19,10 @@ export class ErrorBoundary extends Component<Props, State> {
   private errorLog: any[] = [];
   private originalConsoleError = console.error;
   private backButtonHandle: { remove: () => Promise<void> } | null = null;
+  private isUnmounted = false;
 
   componentDidMount() {
+    this.isUnmounted = false;
     console.error = (...args: any[]) => {
       this.errorLog.push({ timestamp: new Date().toISOString(), args: args.map(a => a?.toString ? a.toString() : String(a)) });
       if (this.errorLog.length > 50) this.errorLog.shift(); // Keep last 50
@@ -37,13 +39,18 @@ export class ErrorBoundary extends Component<Props, State> {
         window.location.href = "/?reloaded=1";
       })
         .then((handle) => {
-          this.backButtonHandle = handle;
+          if (this.isUnmounted) {
+            handle.remove().catch(() => {});
+          } else {
+            this.backButtonHandle = handle;
+          }
         })
         .catch(() => {});
     }
   }
 
   componentWillUnmount() {
+    this.isUnmounted = true;
     console.error = this.originalConsoleError;
     if (this.backButtonHandle) {
       this.backButtonHandle.remove().catch(() => {});

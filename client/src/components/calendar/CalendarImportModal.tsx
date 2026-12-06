@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   Upload,
@@ -262,10 +263,12 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
   const formattedElapsed = `${(elapsedTenths / 10).toFixed(1)}s`;
   const activeStepObj = CALENDAR_PARSE_STEPS[parseStepIdx] || CALENDAR_PARSE_STEPS[0];
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -277,9 +280,9 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
-            className="relative w-full max-w-lg bg-card text-foreground border shadow-xl rounded-3xl overflow-hidden flex flex-col max-h-[85vh]"
+            className="relative w-full max-w-lg bg-card text-foreground border shadow-xl rounded-3xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]"
           >
-            <div className="flex items-center justify-between p-6 border-b">
+            <div className="flex items-center justify-between p-5 sm:p-6 border-b shrink-0">
               <div>
                 <h2 className="text-xl font-bold text-foreground mb-1">AI Calendar Import</h2>
                 <p className="text-sm text-muted-foreground">Upload your academic calendar PDF</p>
@@ -294,7 +297,7 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto">
+            <div className="p-5 sm:p-6 flex-1 min-h-0 overflow-y-auto">
               {!parsedGroups ? (
                 <div className="space-y-5">
                   <p className="text-sm text-muted-foreground">
@@ -511,6 +514,7 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

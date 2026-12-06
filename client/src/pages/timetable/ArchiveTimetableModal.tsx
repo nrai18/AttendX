@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, Calendar as CalendarIcon, Clock, BookOpen, MapPin, Archive, Trash2 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
@@ -206,16 +207,13 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
           });
 
         setTimeout(async () => {
-          let nextVersionsSnapshot: any[] = [];
-          setVersions((prev) => {
-            nextVersionsSnapshot = prev.filter((v) => v.id !== version.id);
-            setSelectedVersionId((curr) => {
-              if (curr === version.id) {
-                return nextVersionsSnapshot.length > 0 ? nextVersionsSnapshot[0].id : null;
-              }
-              return curr;
-            });
-            return nextVersionsSnapshot;
+          const nextVersionsSnapshot = versionsBefore.filter((v) => v.id !== version.id);
+          setVersions(nextVersionsSnapshot);
+          setSelectedVersionId((curr) => {
+            if (curr === version.id) {
+              return nextVersionsSnapshot.length > 0 ? nextVersionsSnapshot[0].id : null;
+            }
+            return curr;
           });
           setCrumblingVersionId(null);
 
@@ -321,12 +319,9 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
         const clearAnimDurationMs = Math.min(Math.max(1800, Math.round((0.15 + dominoCount * 0.142 + 1.05) * 1000)), 3800);
 
         setTimeout(async () => {
-          let onlyCurrentSnapshot: any[] = [];
-          setVersions((prev) => {
-            onlyCurrentSnapshot = prev.filter((v) => v.isCurrent);
-            setSelectedVersionId(onlyCurrentSnapshot.length > 0 ? onlyCurrentSnapshot[0].id : null);
-            return onlyCurrentSnapshot;
-          });
+          const onlyCurrentSnapshot = versionsBefore.filter((v) => v.isCurrent);
+          setVersions(onlyCurrentSnapshot);
+          setSelectedVersionId(onlyCurrentSnapshot.length > 0 ? onlyCurrentSnapshot[0].id : null);
           setIsCascadingClear(false);
 
           const cacheStore = useCacheStore.getState();
@@ -387,7 +382,9 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
     });
   }
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <AnimatePresence>
       {isOpen && (
         <motion.div
@@ -396,7 +393,7 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16, ease: "easeOut" }}
           onClick={handleCloseWithFeedback}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-white/40 dark:bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/40 dark:bg-black/60 backdrop-blur-sm"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 12 }}
@@ -408,7 +405,7 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
             exit={{ opacity: 0, scale: 0.93, y: 12 }}
             transition={{ type: "spring", damping: 26, stiffness: 360, mass: 0.7 }}
             onClick={(e) => e.stopPropagation()}
-            className="bg-card border border-border rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
+            className="bg-card border border-border rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]"
           >
             <div className="p-4 border-b border-border flex justify-between items-center bg-muted/30">
               <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
@@ -451,7 +448,7 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
                 100% { transform: perspective(800px) rotateX(90deg) translateY(55px) scale(0.7); opacity: 0; visibility: hidden; }
               }
             `}</style>
-            <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
+            <div className="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden">
               {/* Sidebar - Versions */}
               <div className="w-full md:w-64 border-b md:border-b-0 md:border-r border-border bg-muted/10 overflow-y-auto flex-none max-h-[160px] md:max-h-none">
                 <div className="p-2.5 border-b border-border/50 flex items-center justify-between text-xs text-muted-foreground font-semibold px-3 bg-muted/20">
@@ -661,6 +658,7 @@ export const ArchiveTimetableModal: React.FC<ArchiveTimetableModalProps> = ({ is
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

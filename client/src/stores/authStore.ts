@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { capacitorStorage } from "./capacitorStorage";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { Preferences } from "@capacitor/preferences";
-import { api } from "../lib/api";
+import { Capacitor } from "@capacitor/core";
+import { api, clearInFlightGetRequests } from "../lib/api";
 
 export interface User {
   id: string;
@@ -61,7 +62,9 @@ export const useAuthStore = create<AuthState>()(
       setRefreshToken: (refreshToken) => set({ refreshToken }),
 
       setAuth: (user, accessToken, refreshToken) => {
+        const prevUserId = get().user?.id;
         authEpoch += 1;
+        clearInFlightGetRequests();
         set(() => ({
           user,
           accessToken,
@@ -69,6 +72,13 @@ export const useAuthStore = create<AuthState>()(
           isAuthenticated: true,
           isLoading: false,
         }));
+        if (prevUserId && user?.id && prevUserId !== user.id) {
+          import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
+          import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()).catch(() => {});
+          import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache(true)).catch(() => {});
+          import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
+          import('../services/NotificationService').then(({ NotificationService }) => NotificationService.resetSessionState?.()).catch(() => {});
+        }
         // Sync the FCM push token acquired during app boot to this authenticated session.
         // This is the fix for the "broadcast doesn't arrive after login" bug:
         // PushNotifications.register() fires on startup (before login), saves token to localStorage,
@@ -94,10 +104,12 @@ export const useAuthStore = create<AuthState>()(
 
       logout: async (skipBackendCall = false, options?: { redirectTo?: string }) => {
         authEpoch += 1;
+        clearInFlightGetRequests();
         const epochAtLogout = authEpoch;
         const wasAuthenticated = get().isAuthenticated;
         const currentRefreshToken = get().refreshToken;
         const currentAccessToken = get().accessToken;
+        const currentUserId = get().user?.id;
 
         // Clear auth state immediately so concurrent in-flight requests or subsequent setAuth() never race with stale credentials
         set({
@@ -128,6 +140,7 @@ export const useAuthStore = create<AuthState>()(
         import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
         import('./appLockStore').then(({ useAppLockStore }) => useAppLockStore.getState().disablePasscode()).catch(() => {});
         import('./tourStore').then(({ useTourStore }) => useTourStore.setState({ isEntryOpen: false, isTourActive: false, stepIndex: 0 })).catch(() => {});
+        import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
         import('../utils/avatarCache').then(({ clearCachedAvatars }) => clearCachedAvatars()).catch(() => {});
         import('../utils/nativeGoogleAuth').then(({ signOutGoogleNative }) => signOutGoogleNative()).catch(() => {});
         if (wasAuthenticated) {
@@ -152,15 +165,30 @@ export const useAuthStore = create<AuthState>()(
           'onboarding_dismissed',
           'attendx_synced_fcm_token',
           'attendx_seen_banners_v1',
+          ...(currentUserId ? [`attendx_seen_banners_v1:${currentUserId}`, `attendx_pending_banner_dismiss_v1:${currentUserId}`] : []),
+          'attendx_pending_banner_dismiss_v1',
           'attendx_profile_prompt_later_at',
           'attendx_pending_mute_request',
           'attendx_cached_linked_devices',
           'attendx_stored_documents_cache',
           'attendx_auto_dnd_if_granted'
         ];
-        keysToRemove.forEach(k => {
-          localStorage.removeItem(k);
-        });
+        try {
+          Object.keys(localStorage).forEach((k) => {
+            if (
+              keysToRemove.includes(k) ||
+              k.startsWith('attendx_wrap_') ||
+              k.startsWith('attendx_dismissed_transition_') ||
+              k.startsWith('attendx_dismissed_nudge_') ||
+              k.startsWith('attendx_seen_banners_v1:') ||
+              k.startsWith('attendx_pending_banner_dismiss_v1:')
+            ) {
+              localStorage.removeItem(k);
+            }
+          });
+        } catch {
+          keysToRemove.forEach((k) => localStorage.removeItem(k));
+        }
         await Promise.allSettled([
           ...keysToRemove.map((k) => Preferences.remove({ key: k }).catch(() => {})),
           import('./attendanceStore')
@@ -169,9 +197,11 @@ export const useAuthStore = create<AuthState>()(
         ]);
         try {
           sessionStorage.removeItem('attendx_settings_scroll');
+          sessionStorage.removeItem('attendx_live_coords');
         } catch {}
         try {
           const m = await import('../services/NotificationService');
+          m.NotificationService.resetSessionState?.();
           await m.NotificationService.cancelAll();
         } catch (err) {
           console.error('Failed to cancel notifications on logout:', err);

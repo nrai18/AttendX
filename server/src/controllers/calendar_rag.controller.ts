@@ -30,18 +30,21 @@ export class CalendarRagController {
   }
 
   static async parseDocument(req: AuthenticatedRequest, res: Response) {
-    if (!req.file) {
-      return res.status(400).json({ error: "No file provided" });
+    if (!req.file) { return res.status(400).json({ error: "No file provided" }); }
+    const { detectValidatedDocument } = require("../utils/fileValidation");
+    const validated = detectValidatedDocument(req.file.buffer);
+    if (!validated) {
+      return res.status(400).json({ error: "Unsupported or invalid file format. Only PDF, PNG, JPEG, or WEBP files are allowed." });
     }
     
     try {
       const events = await CalendarRagService.extractEventsFromDocument(
         req.file.buffer, 
-        req.file.mimetype
+        validated.mimeType
       );
       
       try {
-        await DocumentService.storeDocument(req.user!.userId, req.file.buffer, req.file.originalname, req.file.mimetype, "CALENDAR");
+        await DocumentService.storeDocument(req.user!.userId, req.file.buffer, req.file.originalname, validated.mimeType, "CALENDAR");
       } catch (e) {
         console.error("Failed to store calendar document", e);
       }

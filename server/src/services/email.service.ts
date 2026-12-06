@@ -717,11 +717,11 @@ export class EmailService {
             <h1>New Login Alert</h1>
           </div>
           <div class="content">
-            <p>Hi ${escapeHtml(name)},</p>
+            <p>Hi ${safeName},</p>
             <p>We noticed a new login to your AttendX account from a device or location we don't recognize.</p>
             <div class="device-box">
-              <p style="margin:0;"><strong>Time:</strong> ${time}</p>
-              <p style="margin:8px 0 0 0;"><strong>Device/Browser:</strong> ${userAgent}</p>
+              <p style="margin:0;"><strong>Time:</strong> ${escapeHtml(time)}</p>
+              <p style="margin:8px 0 0 0;"><strong>Device/Browser:</strong> ${safeUserAgent}</p>
             </div>
             <p>If this was you, you can safely ignore this email.</p>
             <p><strong>If this wasn't you</strong>, please <a href="${APP_URL}/forgot-password?email=${encodeURIComponent(email)}" style="color: #dc2626; font-weight: 700; text-decoration: underline;">reset your password immediately</a> to secure your account.</p>

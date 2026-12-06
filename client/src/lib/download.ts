@@ -68,6 +68,7 @@ export const downloadBlob = async (blob: Blob, filename: string): Promise<void> 
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (e) {
       console.error(e);
       toast.error('Failed to download file');

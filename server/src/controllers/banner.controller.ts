@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
 import { redisClient } from "../lib/redis";
 import { AuthenticatedRequest } from "../middleware/authenticate";
+import { CacheService } from "../services/cache.service";
 
 const ACTIVE_BANNERS_CACHE_KEY = "app:banners:active";
 
@@ -18,37 +19,86 @@ async function invalidateBannerCache() {
 
 export class BannerController {
   /**
-   * Public/client endpoint returning currently active published banners.
+   * Authenticated client endpoint returning currently active published banners,
+   * excluding showOnce banners already dismissed by this user on any device.
    */
-  static async getActiveBanners(_req: Request, res: Response) {
+  static async getActiveBanners(req: AuthenticatedRequest, res: Response) {
+    const userId = req.user?.userId;
+    let banners: any[] | null = null;
+
     if (isRedisReady()) {
       try {
         const cached = await redisClient.get(ACTIVE_BANNERS_CACHE_KEY);
         if (cached) {
-          return res.status(200).json(JSON.parse(cached));
+          banners = JSON.parse(cached);
         }
       } catch {}
     }
 
     const now = new Date();
     try {
-      const banners = await prisma.appBanner.findMany({
-        where: {
-          isActive: true,
-          startsAt: { lte: now },
-          OR: [{ endsAt: null }, { endsAt: { gte: now } }],
-        },
-        orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
-        take: 10,
-      });
-      if (isRedisReady()) {
-        try {
-          await redisClient.set(ACTIVE_BANNERS_CACHE_KEY, JSON.stringify(banners), "EX", 60);
-        } catch {}
+      if (!banners) {
+        banners = await prisma.appBanner.findMany({
+          where: {
+            isActive: true,
+            startsAt: { lte: now },
+            OR: [{ endsAt: null }, { endsAt: { gte: now } }],
+          },
+          orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+          take: 10,
+        });
+        if (isRedisReady()) {
+          try {
+            await redisClient.set(ACTIVE_BANNERS_CACHE_KEY, JSON.stringify(banners), "EX", 60);
+          } catch {}
+        }
       }
-      return res.status(200).json(banners);
+
+      if (userId && Array.isArray(banners) && banners.length > 0) {
+        const seenIds = await CacheService.getOrSet<string[]>(userId, "user:seen_banners", async () => {
+          const u = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { seenBannerIds: true },
+          });
+          return Array.isArray(u?.seenBannerIds) ? u.seenBannerIds : [];
+        });
+        const seenSet = new Set(seenIds);
+        banners = banners.filter((b) => (b?.showOnce === false ? true : !seenSet.has(b.id)));
+      }
+
+      return res.status(200).json(banners || []);
     } catch {
       return res.status(200).json([]);
+    }
+  }
+
+  static async dismissBanner(req: AuthenticatedRequest, res: Response) {
+    const userId = req.user?.userId;
+    const bannerId = String(req.params.id || "").trim();
+    if (!userId || !bannerId) {
+      return res.status(400).json({ message: "Banner ID is required." });
+    }
+
+    try {
+      await prisma.$executeRaw`
+        UPDATE "users"
+        SET "seenBannerIds" = array_append(COALESCE("seenBannerIds", ARRAY[]::TEXT[]), ${bannerId})
+        WHERE "id" = ${userId}
+          AND NOT (${bannerId} = ANY(COALESCE("seenBannerIds", ARRAY[]::TEXT[])))
+      `;
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { seenBannerIds: true },
+      });
+      const nextSeen = Array.isArray(user?.seenBannerIds) ? user.seenBannerIds : [];
+      await Promise.all([
+        CacheService.set(userId, "user:seen_banners", nextSeen),
+        CacheService.del(userId, "user:record"),
+      ]);
+      return res.status(200).json({ dismissed: true, bannerId });
+    } catch (error: any) {
+      console.error("[BannerController:dismissBanner] Failed:", error?.message || error);
+      return res.status(500).json({ message: error?.message || "Failed to dismiss banner." });
     }
   }
 
@@ -80,6 +130,18 @@ export class BannerController {
       return res.status(400).json({ message: "Banner title is required." });
     }
 
+    const parsedStartsAt = startsAt ? new Date(startsAt) : new Date();
+    const parsedEndsAt = endsAt ? new Date(endsAt) : null;
+    if (Number.isNaN(parsedStartsAt.getTime())) {
+      return res.status(400).json({ message: "Invalid startsAt date." });
+    }
+    if (parsedEndsAt && Number.isNaN(parsedEndsAt.getTime())) {
+      return res.status(400).json({ message: "Invalid endsAt date." });
+    }
+    if (parsedEndsAt && parsedEndsAt <= parsedStartsAt) {
+      return res.status(400).json({ message: "endsAt must be after startsAt." });
+    }
+
     const banner = await prisma.appBanner.create({
       data: {
         title: String(title).trim(),
@@ -97,8 +159,8 @@ export class BannerController {
         showOnce: showOnce !== undefined ? Boolean(showOnce) : true,
         isActive: isActive !== undefined ? Boolean(isActive) : true,
         priority: Number.isFinite(Number(priority)) ? Number(priority) : 0,
-        startsAt: startsAt ? new Date(startsAt) : new Date(),
-        endsAt: endsAt ? new Date(endsAt) : null,
+        startsAt: parsedStartsAt,
+        endsAt: parsedEndsAt,
         createdBy: req.user?.userId || null,
       },
     });
@@ -126,7 +188,25 @@ export class BannerController {
     if (body.showOnce !== undefined) patch.showOnce = Boolean(body.showOnce);
     if (body.isActive !== undefined) patch.isActive = Boolean(body.isActive);
     if (body.priority !== undefined) patch.priority = Number(body.priority) || 0;
-    if (body.endsAt !== undefined) patch.endsAt = body.endsAt ? new Date(body.endsAt) : null;
+    if (body.startsAt !== undefined) {
+      const d = body.startsAt ? new Date(body.startsAt) : new Date();
+      if (Number.isNaN(d.getTime())) {
+        return res.status(400).json({ message: "Invalid startsAt date." });
+      }
+      patch.startsAt = d;
+    }
+    if (body.endsAt !== undefined) {
+      const d = body.endsAt ? new Date(body.endsAt) : null;
+      if (d && Number.isNaN(d.getTime())) {
+        return res.status(400).json({ message: "Invalid endsAt date." });
+      }
+      patch.endsAt = d;
+    }
+    const effectiveStart = patch.startsAt ?? existing.startsAt;
+    const effectiveEnd = patch.endsAt !== undefined ? patch.endsAt : existing.endsAt;
+    if (effectiveEnd && effectiveStart && effectiveEnd <= effectiveStart) {
+      return res.status(400).json({ message: "endsAt must be after startsAt." });
+    }
 
     const updated = await prisma.appBanner.update({ where: { id }, data: patch });
     await invalidateBannerCache();

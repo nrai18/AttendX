@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { format } from "date-fns";
 import { Calendar as CalendarIcon, Type, X, Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
@@ -115,18 +116,20 @@ export function AddEventModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+  if (!isOpen || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
       <div className="absolute inset-0 bg-background/80 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-card border border-border/50 rounded-3xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="px-6 py-5 border-b border-border/50 flex items-center justify-between sticky top-0 bg-card z-10">
+      <div className="relative w-full max-w-md bg-card border border-border/50 rounded-3xl shadow-xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]">
+        <div className="px-6 py-5 border-b border-border/50 flex items-center justify-between shrink-0 bg-card z-10">
           <h2 className="text-xl font-bold text-foreground">Add Custom Event</h2>
           <button onClick={onClose} className="p-2 rounded-full bg-muted/80 hover:bg-muted text-foreground border border-border transition-colors cursor-pointer shadow-sm">
             <X size={20} className="stroke-[2.5] text-foreground" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto">
+        <div className="p-6 flex-1 min-h-0 overflow-y-auto">
           {error && <div className="mb-4 p-3 bg-red-500/10 text-red-500 rounded-xl text-sm font-medium">{error}</div>}
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <div className="space-y-2">
@@ -209,6 +212,7 @@ export function AddEventModal({
           </form>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

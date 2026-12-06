@@ -140,8 +140,14 @@ const compressImage = (file: File): Promise<AnnouncementAttachment> => {
         }
 
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL("image/jpeg", 0.8);
-        const approxSize = Math.round((compressedUrl.length * 3) / 4);
+        let quality = 0.8;
+        let compressedUrl = canvas.toDataURL("image/jpeg", quality);
+        let approxSize = Math.round((compressedUrl.length * 3) / 4);
+        while (approxSize > 1.5 * 1024 * 1024 && quality > 0.35) {
+          quality = Math.max(0.3, quality - 0.15);
+          compressedUrl = canvas.toDataURL("image/jpeg", quality);
+          approxSize = Math.round((compressedUrl.length * 3) / 4);
+        }
         resolve({
           name: file.name.replace(/\.[^/.]+$/, "") + ".jpg",
           type: "image/jpeg",
@@ -387,7 +393,21 @@ export const ClassroomFeedPage = () => {
         }
         return mergedData;
       });
-    } catch {
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (status === 403 || status === 404) {
+        if (id) {
+          const curFeeds = { ...(useCacheStore.getState().classroom_feeds || {}) };
+          delete curFeeds[id];
+          useCacheStore.setState({ classroom_feeds: curFeeds });
+          const curHubs = useCacheStore.getState().classrooms;
+          if (Array.isArray(curHubs)) {
+            useCacheStore.getState().cacheClassrooms(curHubs.filter((c: any) => c.id !== id));
+          }
+        }
+        navigate("/classrooms", { replace: true });
+        return;
+      }
       // Silently fall back to cache on polling/network failures without showing any toast
       if (id) {
         const cached = useCacheStore.getState().classroom_feeds?.[id];
@@ -524,10 +544,29 @@ export const ClassroomFeedPage = () => {
       fetchFeed(false);
     };
 
+    const handleMemberRemoved = (e: any) => {
+      const detail = e?.detail;
+      const evtClassroomId = String(detail?.classroomId || "");
+      const removedMemberId = String(detail?.memberId || "");
+      if (!evtClassroomId || evtClassroomId === String(id)) {
+        if (removedMemberId && currentUser?.id && removedMemberId === currentUser.id) {
+          if (id) {
+            const curFeeds = { ...(useCacheStore.getState().classroom_feeds || {}) };
+            delete curFeeds[id];
+            useCacheStore.setState({ classroom_feeds: curFeeds });
+          }
+          navigate("/classrooms", { replace: true });
+        } else {
+          fetchFeed(false);
+        }
+      }
+    };
+
     window.addEventListener("fcm_classroom_broadcast", handleBroadcastReceived);
     window.addEventListener("fcm_classroom_poll_updated", handleBroadcastReceived);
     window.addEventListener("fcm_classroom_access_updated", handleAccessUpdated);
     window.addEventListener("fcm_classroom_deleted", handleClassroomDeleted);
+    window.addEventListener("classroom_member_removed", handleMemberRemoved);
     window.addEventListener("focus", handleFocus);
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisibility);
@@ -548,6 +587,7 @@ export const ClassroomFeedPage = () => {
       window.removeEventListener("fcm_classroom_poll_updated", handleBroadcastReceived);
       window.removeEventListener("fcm_classroom_access_updated", handleAccessUpdated);
       window.removeEventListener("fcm_classroom_deleted", handleClassroomDeleted);
+      window.removeEventListener("classroom_member_removed", handleMemberRemoved);
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("online", handleOnline);
       document.removeEventListener("visibilitychange", handleVisibility);
@@ -617,10 +657,10 @@ export const ClassroomFeedPage = () => {
         hapticLight();
         toast.success(`Attached ${file.name}`);
       } else {
-        // Image compression via Canvas (scales to max 1280px, 80% JPEG)
+        // Image compression via Canvas (scales to max 1280px, adaptive JPEG <= 1.5MB)
         const imgAttachment = await compressImage(file);
-        if (imgAttachment.size > 2 * 1024 * 1024) {
-          toast.error("Compressed image exceeds size limit. Please choose a smaller image.");
+        if (imgAttachment.size > 1.5 * 1024 * 1024) {
+          toast.error("Compressed image exceeds 1.5MB limit. Please choose a smaller image.");
           return;
         }
         setAttachments((prev) => [...prev, imgAttachment]);
@@ -848,9 +888,13 @@ export const ClassroomFeedPage = () => {
     }
   };
 
+  const pollVoteSeqRef = useRef<Map<string, number>>(new Map());
+
   const handleVotePoll = async (poll: ClassroomPoll, nextOptionIds: string[]) => {
     if (!id) return;
     const prevPoll = poll;
+    const voteSeq = (pollVoteSeqRef.current.get(poll.id) || 0) + 1;
+    pollVoteSeqRef.current.set(poll.id, voteSeq);
     const wasSelected = new Set(poll.myOptionIds);
     const nowSelected = new Set(nextOptionIds);
 
@@ -927,10 +971,17 @@ export const ClassroomFeedPage = () => {
         { optionIds: nextOptionIds },
         { silent: true, skipToast: true }
       );
+      if (pollVoteSeqRef.current.get(poll.id) !== voteSeq) return;
+      if ((res.data as any)?._queued) {
+        upsertPollInFeed(prevPoll);
+        toast.error("Live internet connection required to submit poll votes.");
+        return;
+      }
       if (res.data?.id) {
         upsertPollInFeed(res.data);
       }
     } catch (error: any) {
+      if (pollVoteSeqRef.current.get(poll.id) !== voteSeq) return;
       upsertPollInFeed(prevPoll);
       const status = error?.response?.status;
       if (status === 409) {
@@ -1426,11 +1477,15 @@ export const ClassroomFeedPage = () => {
                             return (
                               <div
                                 key={idx}
-                                className="relative rounded-xl overflow-hidden border border-neutral-200 dark:border-white/10 group bg-neutral-900 shadow-2xs"
+                                className="preserve-dark relative rounded-xl overflow-hidden border border-neutral-200 dark:border-white/10 group bg-neutral-900 shadow-2xs"
                               >
                                 <img
                                   src={att.url}
                                   alt={att.name}
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    e.currentTarget.style.opacity = "0.25";
+                                  }}
                                   onClick={() => setPreviewAttachment(att)}
                                   className="w-full h-36 object-cover cursor-pointer transition-transform duration-300 group-hover:scale-105"
                                   loading="lazy"
@@ -1478,7 +1533,7 @@ export const ClassroomFeedPage = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white/85 dark:bg-[#0d0e11]/85 backdrop-blur-2xl border border-slate-900/10 dark:border-white/15 rounded-3xl p-6 w-full max-w-lg max-h-[88vh] overflow-y-auto shadow-2xl space-y-5 animate-in zoom-in-95 duration-200"
+            className="bg-white/85 dark:bg-[#0d0e11]/85 backdrop-blur-2xl border border-slate-900/10 dark:border-white/15 rounded-3xl p-6 w-full max-w-lg max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto shadow-2xl space-y-5 animate-in zoom-in-95 duration-200"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1925,7 +1980,7 @@ export const ClassroomFeedPage = () => {
       {previewAttachment && (
         <div 
           onClick={() => setPreviewAttachment(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-200 cursor-pointer"
+          className="preserve-dark fixed inset-0 z-[120] flex flex-col items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/90 backdrop-blur-md animate-in fade-in duration-200 cursor-pointer"
         >
           <div 
             onClick={(e) => e.stopPropagation()} 
@@ -1956,11 +2011,15 @@ export const ClassroomFeedPage = () => {
             </div>
 
             {/* Lightbox Image */}
-            <div className="relative rounded-2xl overflow-hidden border border-white/10 shadow-2xl max-h-[80vh] flex items-center justify-center bg-black/40">
+            <div className="relative rounded-2xl overflow-hidden border border-white/10 shadow-2xl max-h-[80dvh] flex items-center justify-center bg-black/40">
               <img
                 src={previewAttachment.url}
                 alt={previewAttachment.name}
-                className="max-h-[80vh] w-auto max-w-full object-contain rounded-2xl select-none"
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  e.currentTarget.alt = `Failed to load ${previewAttachment.name}`;
+                }}
+                className="max-h-[80dvh] w-auto max-w-full object-contain rounded-2xl select-none"
               />
             </div>
           </div>

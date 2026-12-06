@@ -131,7 +131,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
               setStep("create");
               setDraftPin("");
               resetPinEntry("Create a 4-digit passcode");
-            }, 550);
+            }, 900);
           }
           return;
         }
@@ -237,7 +237,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
       role="dialog"
       aria-modal="true"
       aria-label="Passcode Lock Settings"
-      className="fixed inset-0 z-[9995] flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm animate-in fade-in duration-150"
+      className="fixed inset-0 z-[9995] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/55 backdrop-blur-sm animate-in fade-in duration-150"
       onClick={onClose}
     >
       <style>{`
@@ -258,7 +258,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
       <div
         data-tour="passcode-setup-card"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-[2rem] border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#0b1016]/95 backdrop-blur-2xl text-slate-900 dark:text-slate-100 shadow-2xl p-6 space-y-5 relative"
+        className="w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto rounded-[2rem] border border-slate-200 dark:border-white/15 bg-white/95 dark:bg-[#0b1016]/95 backdrop-blur-2xl text-slate-900 dark:text-slate-100 shadow-2xl p-6 space-y-5 relative"
       >
         {/* Top Modal Navigation Header */}
         <div className="flex items-center justify-between">
@@ -488,7 +488,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
           <div className="space-y-4">
             <div className="p-4 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-slate-50 flex items-center justify-center shrink-0">
+                <div className="preserve-dark w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                   <Lock className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">

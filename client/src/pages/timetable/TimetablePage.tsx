@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { Plus, Trash2, Loader2, CalendarPlus, Upload, Image as ImageIcon, X, Download, FileSpreadsheet, Edit3, ArrowLeft, CheckSquare, Square, CheckCircle2, Zap, Archive, ScanLine, Table2, Clock, BookOpen, FlaskConical, MapPin, Users, Layers, ShieldCheck, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -797,16 +798,30 @@ export const TimetablePage = () => {
     }
     
     try {
-      const [patchRes, delRes] = await Promise.all([
-        api.patch(`/timetable/slots/${first.id}`, { endTime: second.endTime }),
-        api.delete(`/timetable/slots/${second.id}`).catch((e: any) =>
-          e?.response?.status === 404 ? { data: { success: true } } : Promise.reject(e),
-        ),
-      ]);
-      const isQueued = Boolean(patchRes?.data?._queued || delRes?.data?._queued);
+      const res = await api.post("/timetable/slots/merge", {
+        primarySlotId: first.id,
+        secondarySlotId: second.id,
+      });
+      const isQueued = Boolean(res?.data?._queued);
+      const serverMerged = !isQueued && res?.data?.id ? res.data : null;
       const mergedSlots = slots
         .filter((s) => s.id !== second.id)
-        .map((s) => (s.id === first.id ? { ...s, endTime: second.endTime } : s));
+        .map((s) =>
+          s.id === first.id
+            ? {
+                ...s,
+                endTime: second.endTime,
+                ...(serverMerged
+                  ? {
+                      startTime: normalizeTimeString(serverMerged.startTime, s.startTime),
+                      endTime: normalizeTimeString(serverMerged.endTime, second.endTime),
+                      slotType: serverMerged.slotType || s.slotType,
+                      room: serverMerged.room ?? s.room,
+                    }
+                  : {}),
+              }
+            : s
+        );
       setSlots(mergedSlots);
       const curTtMerge = useCacheStore.getState().timetable;
       if (curTtMerge) {
@@ -824,8 +839,8 @@ export const TimetablePage = () => {
       }
       window.dispatchEvent(new Event("timetable-updated"));
       window.dispatchEvent(new Event("attendance-updated"));
-    } catch (error) {
-      toast.error("Failed to merge slots.");
+    } catch (error: any) {
+      toast.error(error?.response?.data?.error || error?.response?.data?.message || "Failed to merge slots.");
     }
   };
 
@@ -1133,14 +1148,29 @@ export const TimetablePage = () => {
     // 1. Instantly dismiss wizard modal for zero-latency tactile feedback
     setIsWizardOpen(false);
 
-    // 2. Prepare optimistic preview slots so raindrop cascade launches at 0ms
+    // 2. Prepare optimistic preview slots with resolved subject metadata so raindrop cascade launches at 0ms
     const previewList = selections.filteredSlots || selections.rawSlots || wizardPayload.rawSlots || [];
-    const optimisticSlots: any[] = previewList.map((slot: any, idx: number) => ({
-      ...slot,
-      id: slot.id || `temp-slot-${idx}-${Date.now()}`,
-      startTime: normalizeTimeString(slot.startTime, "09:00"),
-      endTime: normalizeTimeString(slot.endTime, "10:00"),
-    }));
+    const optimisticSlots: any[] = previewList.map((slot: any, idx: number) => {
+      const cleanCode = String(slot.code || "").replace(/\s*\([LPT]\)/gi, "").trim();
+      const matchedSub =
+        subjects.find((s) => s.id === slot.subjectId) ||
+        subjects.find((s) => (s.code || "").replace(/\s*\([LPT]\)/gi, "").trim().toUpperCase() === cleanCode.toUpperCase());
+      return {
+        ...slot,
+        id: slot.id || `temp-slot-${idx}-${Date.now()}`,
+        subjectId: slot.subjectId || matchedSub?.id || "",
+        subject:
+          slot.subject ||
+          matchedSub || {
+            id: "",
+            name: slot.name || cleanCode || "Course",
+            code: cleanCode,
+            colorHex: "#6366f1",
+          },
+        startTime: normalizeTimeString(slot.startTime, "09:00"),
+        endTime: normalizeTimeString(slot.endTime, "10:00"),
+      };
+    });
     setSlots(optimisticSlots);
     SoundFX.warmUp();
     playRainEntrance("Timetable Generated & Saved!", optimisticSlots);
@@ -1180,6 +1210,18 @@ export const TimetablePage = () => {
         slots: finalWizardSlots,
       });
 
+      if (
+        !isWizardQueued &&
+        Array.isArray(res.data?.existingSubjectIds) &&
+        res.data.existingSubjectIds.length > 0 &&
+        Array.isArray(res.data?.newSubjectIds) &&
+        res.data.newSubjectIds.length > 0
+      ) {
+        setNewSubjectIds(res.data.newSubjectIds);
+        setExistingSubjectIds(res.data.existingSubjectIds);
+        setIsReconciliationOpen(true);
+      }
+
       // Refresh subjects, cache, and dispatch events asynchronously
       (async () => {
         if (!isWizardQueued && typeof navigator !== "undefined" && navigator.onLine) {
@@ -1200,7 +1242,7 @@ export const TimetablePage = () => {
           } catch (e) {
             console.error("Failed to refresh subjects:", e);
           }
-          useCacheStore.getState().setCache("today", null);
+          useCacheStore.getState().setCache("today", {});
           useCacheStore.getState().setCache("insights", null);
         }
 
@@ -1374,9 +1416,9 @@ export const TimetablePage = () => {
       </div>
 
 {/* OCR Modal */}
-      {isOcrModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-card border border-border/80 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
+      {isOcrModalOpen && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-card border border-border/80 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col">
             <div className="p-4 sm:p-5 border-b border-border/60 flex justify-between items-center shrink-0">
               <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
                 <ImageIcon className="w-5 h-5 text-blue-500" />
@@ -1395,7 +1437,7 @@ export const TimetablePage = () => {
               </motion.button>
             </div>
             
-            <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-5 flex-1 min-h-0 overflow-y-auto">
               <div className="text-xs sm:text-sm text-muted-foreground text-center">
                 Upload your timetable PDF or Image file. We will extract all branch and semester schedules automatically!
               </div>
@@ -1516,7 +1558,7 @@ export const TimetablePage = () => {
                     </AnimatePresence>
 
                     {/* Step Progress Dots */}
-                    <div className="grid grid-cols-14 gap-1 pt-1">
+                    <div className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-1 pt-1">
                       {TIMETABLE_OCR_STEPS.map((s, idx) => (
                         <div
                           key={s.id}
@@ -1552,7 +1594,8 @@ export const TimetablePage = () => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Timetable Setup Wizard Modal */}
@@ -1604,7 +1647,7 @@ export const TimetablePage = () => {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold animate-in fade-in slide-in-from-bottom-4 duration-300">
+        <div className="preserve-dark fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-6 right-4 sm:right-6 z-[110] bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold animate-in fade-in slide-in-from-bottom-4 duration-300">
           <CheckCircle2 className="w-4 h-4 text-emerald-200" />
           <span>{toastMessage}</span>
         </div>

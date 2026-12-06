@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
@@ -225,11 +226,13 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[9995] flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top,0px)+1rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] sm:p-4 bg-slate-900/50 dark:bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="relative w-full max-w-md bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[86dvh]">
         {/* Header */}
-        <div className="p-5 pb-4 border-b border-border/60 flex items-center justify-between bg-muted/30">
+        <div className="p-4 sm:p-5 pb-3.5 sm:pb-4 border-b border-border/60 flex items-center justify-between bg-muted/30 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30 flex items-center justify-center shrink-0 shadow-xs">
               <GraduationCap className="w-5 h-5" />
@@ -261,7 +264,7 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 sm:space-y-5 flex-1 min-h-0">
           {loadingStatus ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-muted-foreground">
               <Loader2 className="w-7 h-7 animate-spin text-primary" />
@@ -341,8 +344,8 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
+                  <div className="min-w-0">
                     <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-1.5">
                       Start Date
                     </label>
@@ -351,10 +354,10 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
                       required
                       value={startDate}
                       onChange={(e) => setStartDate(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-border/80 bg-background text-foreground text-sm font-medium focus:outline-hidden focus:ring-2 focus:ring-primary/40 focus:border-primary/50 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
+                      className="w-full min-w-0 px-3 py-2.5 rounded-xl border border-border/80 bg-background text-foreground text-xs sm:text-sm font-medium focus:outline-hidden focus:ring-2 focus:ring-primary/40 focus:border-primary/50 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider font-mono mb-1.5">
                       End Date
                     </label>
@@ -363,7 +366,7 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
                       required
                       value={endDate}
                       onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-border/80 bg-background text-foreground text-sm font-medium focus:outline-hidden focus:ring-2 focus:ring-primary/40 focus:border-primary/50 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
+                      className="w-full min-w-0 px-3 py-2.5 rounded-xl border border-border/80 bg-background text-foreground text-xs sm:text-sm font-medium focus:outline-hidden focus:ring-2 focus:ring-primary/40 focus:border-primary/50 transition-all shadow-xs [color-scheme:light] dark:[color-scheme:dark]"
                     />
                   </div>
                 </div>
@@ -442,7 +445,7 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="p-4 sm:p-5 border-t border-border/60 bg-muted/20 flex items-center gap-3">
+        <div className="p-4 sm:p-5 border-t border-border/60 bg-muted/20 flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={onClose}
@@ -471,6 +474,7 @@ export const SemesterTransitionModal: React.FC<SemesterTransitionModalProps> = (
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

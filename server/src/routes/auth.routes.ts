@@ -109,21 +109,23 @@ router.get(
           sameSite: "lax",
         });
 
-        if (req.query.state) {
-          let parsedState: any = null;
-          try {
-            parsedState = JSON.parse(Buffer.from(req.query.state as string, "base64").toString());
-          } catch (e) {}
+        if (!expectedNonce || !req.query.state) {
+          return res.redirect(`${frontendUrl}/login?error=csrf_state_missing`);
+        }
 
-          if (expectedNonce && (!parsedState || parsedState.nonce !== expectedNonce)) {
-            return res.redirect(`${frontendUrl}/login?error=csrf_state_mismatch`);
-          }
+        let parsedState: any = null;
+        try {
+          parsedState = JSON.parse(Buffer.from(req.query.state as string, "base64").toString());
+        } catch (e) {}
 
-          if (parsedState?.lat && parsedState?.lon) {
-            reqWithGps = Object.assign({}, req, {
-              headers: { ...req.headers, "x-attendx-lat": parsedState.lat, "x-attendx-lon": parsedState.lon },
-            }) as any;
-          }
+        if (!parsedState || parsedState.nonce !== expectedNonce) {
+          return res.redirect(`${frontendUrl}/login?error=csrf_state_mismatch`);
+        }
+
+        if (parsedState?.lat && parsedState?.lon) {
+          reqWithGps = Object.assign({}, req, {
+            headers: { ...req.headers, "x-attendx-lat": parsedState.lat, "x-attendx-lon": parsedState.lon },
+          }) as any;
         }
         const { accessToken, refreshToken } = await AuthService.generateTokensForOAuth(user, reqWithGps);
         setRefreshCookie(res, refreshToken);

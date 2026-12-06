@@ -57,10 +57,14 @@ export class ClassroomController {
       const feed = await ClassroomService.getClassroomFeed(req.user!.userId, String(id));
       res.json(feed);
     } catch (error: any) {
-      if (error.message.includes("Access denied")) {
+      if (
+        error?.status === 403 ||
+        error?.message?.includes("Access denied") ||
+        error?.message?.includes("removed")
+      ) {
         return res.status(403).json({ message: error.message });
       }
-      res.status(500).json({ message: "Failed to fetch classroom feed" });
+      res.status(error?.status || 500).json({ message: error?.message || "Failed to fetch classroom feed" });
     }
   }
 
@@ -183,7 +187,7 @@ export class ClassroomController {
       res.json(result);
     } catch (error: any) {
       console.error("[ClassroomController] leaveClassroom error:", error);
-      res.status(500).json({ message: error.message || "Failed to leave classroom" });
+      res.status(error.status || 500).json({ message: error.message || "Failed to leave classroom" });
     }
   }
 

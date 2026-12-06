@@ -8,8 +8,35 @@ import { PushNotificationService } from "../services/push_notification.service";
 
 // In-memory cache to deduplicate rapid confirm-sync calls within a 2-minute window
 const confirmedSyncTokens = new Map<string, number>();
-// In-memory cache of recently redeemed transfer codes so sender status polling sees "synced"
+// In-memory cache of recently redeemed transfer codes keyed by `${senderUserId}:${code}`
 const redeemedTransferCodes = new Map<string, { redeemedAt: number; retrieverName: string | null }>();
+
+const SYNC_TOKEN_SECRET = process.env.JWT_SECRET || process.env.JWT_ACCESS_SECRET || process.env.SESSION_SECRET || "attendx-sync-token-fallback";
+
+function signSyncTokenPayload(payloadObj: Record<string, any>): string {
+  const b64 = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+  const sig = crypto.createHmac("sha256", SYNC_TOKEN_SECRET).update(b64).digest("base64url");
+  return `${b64}.${sig}`;
+}
+
+function verifySyncToken(token: string): Record<string, any> | null {
+  if (!token || typeof token !== "string") return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const b64 = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  const expected = crypto.createHmac("sha256", SYNC_TOKEN_SECRET).update(b64).digest("base64url");
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+    if (parsed?.exp && Date.now() > Number(parsed.exp)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function sanitizeAvatarUrl(url?: string | null, seedName?: string): string {
   if (url && typeof url === "string" && url.trim().length > 0) {
@@ -39,16 +66,13 @@ export class TransferController {
         return res.status(400).json({ message: "contextType is required." });
       }
 
-      // Build payload (if not provided) and clear stale codes for this user concurrently
-      const [builtPayload] = await Promise.all([
-        !payload || Object.keys(payload).length === 0
-          ? TransferService.buildPayload(senderUserId, contextType, dateRange)
-          : Promise.resolve(payload),
-        prisma.shareTransfer.deleteMany({
-          where: { senderUserId }
-        })
-      ]);
-      payload = builtPayload;
+      // Build payload BEFORE deleting existing share transfers so a build error preserves the old code
+      if (!payload || Object.keys(payload).length === 0) {
+        payload = await TransferService.buildPayload(senderUserId, contextType, dateRange);
+      }
+      await prisma.shareTransfer.deleteMany({
+        where: { senderUserId }
+      });
 
       // 2. Generate cryptographically secure 6-digit code & insert directly with collision retry
       const expiresAt = new Date();
@@ -134,16 +158,15 @@ export class TransferController {
         contextType: transfer.contextType,
         payload: transfer.payload,
         sender,
-        // Opaque token for confirm-sync: base64(senderUserId|retrieverName|retrieverAvatarUrl)
-        _syncToken: Buffer.from(
-          JSON.stringify({
-            code,
-            senderUserId: transfer.senderUserId,
-            retrieverName: retriever?.name ?? null,
-            retrieverEmail: retriever?.email ?? null,
-            retrieverAvatarUrl: safeRetrieverAvatar,
-          })
-        ).toString("base64"),
+        _syncToken: signSyncTokenPayload({
+          code,
+          senderUserId: transfer.senderUserId,
+          receiverUserId: req.user!.userId,
+          retrieverName: retriever?.name ?? null,
+          retrieverEmail: retriever?.email ?? null,
+          retrieverAvatarUrl: safeRetrieverAvatar,
+          exp: Date.now() + 15 * 60_000,
+        }),
       });
 
     } catch (error) {
@@ -162,7 +185,7 @@ export class TransferController {
     }
 
     try {
-      // 1. Deduplicate rapid repeated calls with the same token within 2 minutes
+      // 1. Deduplicate rapid repeated calls with the same token within 2 minutes (Redis NX + in-memory)
       const now = Date.now();
       for (const [key, timestamp] of confirmedSyncTokens.entries()) {
         if (now - timestamp > 120_000) confirmedSyncTokens.delete(key);
@@ -173,36 +196,46 @@ export class TransferController {
       }
       confirmedSyncTokens.set(_syncToken, now);
 
-      let parsed: any;
-      try {
-        parsed = JSON.parse(Buffer.from(_syncToken, "base64").toString("utf8"));
-      } catch {
-        return res.status(400).json({ message: "Invalid _syncToken." });
+      if (redisClient.status === "ready" || redisClient.status === "connect") {
+        try {
+          const claimed = await redisClient.set(`confirm_sync_lock:${_syncToken}`, "1", "EX", 120, "NX");
+          if (claimed === null) {
+            return res.status(200).json({ ok: true, duplicate: true });
+          }
+        } catch {}
       }
 
-      const { code, senderUserId, retrieverName, retrieverEmail, retrieverAvatarUrl } = parsed;
-
-      if (!senderUserId) {
-        return res.status(400).json({ message: "Malformed _syncToken." });
+      const parsed = verifySyncToken(_syncToken);
+      if (!parsed) {
+        return res.status(403).json({ message: "Invalid or expired _syncToken." });
       }
 
-      // Single-use enforcement: delete the transfer code once synced and record redemption in Redis + memory
+      const { code, senderUserId, receiverUserId, retrieverName, retrieverEmail, retrieverAvatarUrl } = parsed;
+
+      if (!senderUserId || (receiverUserId && receiverUserId !== req.user!.userId)) {
+        return res.status(403).json({ message: "Forbidden _syncToken." });
+      }
+
+      // Single-use enforcement: delete the transfer code once synced and record redemption in Redis + memory scoped to senderUserId:code
       if (code && typeof code === "string") {
+        const statusKey = `${senderUserId}:${code}`;
         for (const [k, v] of redeemedTransferCodes.entries()) {
           if (now - v.redeemedAt > 15 * 60_000) redeemedTransferCodes.delete(k);
         }
-        redeemedTransferCodes.set(code, { redeemedAt: now, retrieverName: retrieverName ?? null });
-        if (redisClient.status === "ready" || redisClient.status === "connect") {
-          redisClient
-            .set(
-              `peer_sync_redeemed:${code}`,
-              JSON.stringify({ retrieverName: retrieverName ?? null }),
-              "EX",
-              900
-            )
-            .catch(() => {});
-        }
-        prisma.shareTransfer.deleteMany({ where: { code, senderUserId } }).catch(() => {});
+        redeemedTransferCodes.set(statusKey, { redeemedAt: now, retrieverName: retrieverName ?? null });
+        await Promise.all([
+          (redisClient.status === "ready" || redisClient.status === "connect")
+            ? redisClient
+                .set(
+                  `peer_sync_redeemed:${statusKey}`,
+                  JSON.stringify({ retrieverName: retrieverName ?? null }),
+                  "EX",
+                  900
+                )
+                .catch(() => {})
+            : Promise.resolve(),
+          prisma.shareTransfer.deleteMany({ where: { code, senderUserId } }).catch(() => {}),
+        ]);
       }
 
       const safeAvatar = sanitizeAvatarUrl(retrieverAvatarUrl, retrieverName);
@@ -241,7 +274,8 @@ export class TransferController {
     }
 
     try {
-      const redeemed = redeemedTransferCodes.get(code);
+      const statusKey = `${userId}:${code}`;
+      const redeemed = redeemedTransferCodes.get(statusKey);
       if (redeemed) {
         return res.status(200).json({
           status: "synced",
@@ -251,7 +285,7 @@ export class TransferController {
 
       if (redisClient.status === "ready" || redisClient.status === "connect") {
         try {
-          const cached = await redisClient.get(`peer_sync_redeemed:${code}`);
+          const cached = await redisClient.get(`peer_sync_redeemed:${statusKey}`);
           if (cached) {
             const parsedRedeem = JSON.parse(cached);
             return res.status(200).json({

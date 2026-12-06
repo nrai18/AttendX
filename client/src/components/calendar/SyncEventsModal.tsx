@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { X, Calendar, Palmtree, Loader2, FileUp } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
@@ -109,10 +110,12 @@ export const SyncEventsModal: React.FC<SyncEventsModalProps> = ({ isOpen, onClos
     }
   };
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <AnimatePresence>
       {isOpen && !showCalendarImport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -124,9 +127,9 @@ export const SyncEventsModal: React.FC<SyncEventsModalProps> = ({ isOpen, onClos
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
-            className="relative w-full max-w-md bg-card border shadow-xl rounded-3xl overflow-hidden flex flex-col"
+            className="relative w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] bg-card border shadow-xl rounded-3xl overflow-hidden flex flex-col"
           >
-            <div className="p-6 border-b">
+            <div className="p-6 border-b shrink-0">
               <div className="flex justify-between items-center">
                 <h2 className="text-xl font-bold text-foreground">Sync Events</h2>
                 <button onClick={onClose} className="p-2 hover:bg-muted rounded-full transition-colors">
@@ -136,7 +139,7 @@ export const SyncEventsModal: React.FC<SyncEventsModalProps> = ({ isOpen, onClos
               <p className="text-sm text-muted-foreground mt-1">Select official university events to sync to your calendar.</p>
             </div>
 
-            <div className="p-6 space-y-4">
+            <div className="p-6 space-y-4 flex-1 min-h-0 overflow-y-auto">
               <div 
                 onClick={() => setSyncHolidayList(!syncHolidayList)}
                 className={`flex items-start gap-3 p-4 rounded-xl border-2 cursor-pointer transition-all ${syncHolidayList ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'}`}
@@ -205,6 +208,7 @@ export const SyncEventsModal: React.FC<SyncEventsModalProps> = ({ isOpen, onClos
           onClose();
         }}
       />
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

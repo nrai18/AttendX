@@ -78,6 +78,11 @@ export const PollCard: React.FC<PollCardProps> = ({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [stagedOptionIds, setStagedOptionIds] = useState<string[]>(poll.myOptionIds);
+
+  React.useEffect(() => {
+    setStagedOptionIds(poll.myOptionIds);
+  }, [poll.myOptionIds]);
 
   const closesAtMs = poll.closesAt ? new Date(poll.closesAt).getTime() : null;
   const isLocallyExpired = Boolean(
@@ -101,16 +106,19 @@ export const PollCard: React.FC<PollCardProps> = ({
     return { maxVotes: max, winners: winOpts };
   }, [poll.options, isClosed, resultsHidden]);
 
+  const requiresExplicitSubmit = isMultiple && !poll.allowVoteChange && !poll.hasVoted;
+
   const handleOptionPress = (optionId: string) => {
     if (votingDisabled) return;
-    const currentlySelected = poll.myOptionIds.includes(optionId);
+    const baseSelection = requiresExplicitSubmit ? stagedOptionIds : poll.myOptionIds;
+    const currentlySelected = baseSelection.includes(optionId);
     let nextOptionIds: string[];
 
     if (isMultiple) {
       if (currentlySelected) {
-        nextOptionIds = poll.myOptionIds.filter((id) => id !== optionId);
+        nextOptionIds = baseSelection.filter((id) => id !== optionId);
       } else {
-        nextOptionIds = [...poll.myOptionIds, optionId];
+        nextOptionIds = [...baseSelection, optionId];
       }
     } else {
       if (currentlySelected) {
@@ -121,6 +129,10 @@ export const PollCard: React.FC<PollCardProps> = ({
     }
 
     hapticSelection();
+    if (requiresExplicitSubmit) {
+      setStagedOptionIds(nextOptionIds);
+      return;
+    }
     onVote(poll, nextOptionIds);
   };
 
@@ -284,7 +296,9 @@ export const PollCard: React.FC<PollCardProps> = ({
       {/* Style A: Stream Bars Options */}
       <div className="mt-4 space-y-3">
         {poll.options.map((opt) => {
-          const isSelected = poll.myOptionIds.includes(opt.id);
+          const isSelected = requiresExplicitSubmit
+            ? stagedOptionIds.includes(opt.id)
+            : poll.myOptionIds.includes(opt.id);
           const count = opt.voteCount ?? 0;
           const pct = opt.percentage ?? 0;
           const barWidth =
@@ -363,6 +377,11 @@ export const PollCard: React.FC<PollCardProps> = ({
                               key={v.id}
                               src={v.avatarUrl}
                               alt={v.name}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(v.name || v.id)}`;
+                              }}
                               className="w-5 h-5 rounded-full object-cover ring-2 ring-white dark:ring-[#08080a]"
                             />
                           ) : (
@@ -407,6 +426,24 @@ export const PollCard: React.FC<PollCardProps> = ({
           );
         })}
       </div>
+
+      {requiresExplicitSubmit && (
+        <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+          <span className="text-xs text-neutral-500 dark:text-neutral-400">
+            {stagedOptionIds.length === 0
+              ? "Select options, then submit (vote cannot be changed)"
+              : `${stagedOptionIds.length} selected (final vote)`}
+          </span>
+          <button
+            type="button"
+            disabled={stagedOptionIds.length === 0 || isBusy}
+            onClick={() => onVote(poll, stagedOptionIds)}
+            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-slate-50 text-xs font-semibold transition-all disabled:opacity-40 cursor-pointer shrink-0"
+          >
+            Submit Vote
+          </button>
+        </div>
+      )}
 
       {/* Closed Winner Summary */}
       {isClosed && winners.length > 0 && (

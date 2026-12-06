@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { X, ArrowRight, ArrowLeft, Sparkles, Compass, Share2, Play, Pause } from "lucide-react";
 import { APP_TOUR_STEPS, getCurrentAppVersion, useTourStore } from "../../stores/tourStore";
 import { useAuthStore } from "../../stores/authStore";
+import { useOverlayQueueStore } from "../../stores/overlayQueueStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
 import { useScrollLock } from "../../hooks/useScrollLock";
 import { shareAttendXApp } from "../../utils/shareApp";
@@ -22,6 +23,9 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
   const location = useLocation();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const user = useAuthStore((s) => s.user);
+  const profileResolved = useOverlayQueueStore((s) => s.profileResolved);
+  const activeOverlay = useOverlayQueueStore((s) => s.activeOverlay);
+  const markTourResolved = useOverlayQueueStore((s) => s.markTourResolved);
   const {
     isEntryOpen,
     isTourActive,
@@ -43,10 +47,12 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
   const currentStep = APP_TOUR_STEPS[stepIndex];
   const currentDurationMs = currentStep?.durationMs ?? 4200;
 
-  // Auto-prompt tour for every new user AND existing users who have never taken the app tour (hasTakenAppTour === false)
+  // Auto-prompt tour (Priority 2: strictly AFTER Personal Details is resolved)
   useEffect(() => {
-    if (!isAuthenticated || disabled) return;
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (!isAuthenticated || disabled) {
+      if (isAuthenticated && disabled) markTourResolved(true);
+      return;
+    }
     const p = location.pathname;
     if (
       p.startsWith("/wrap") ||
@@ -58,12 +64,19 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
     ) {
       return;
     }
+    if (!profileResolved || (activeOverlay && activeOverlay !== "tour")) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      markTourResolved(true);
+      return;
+    }
 
     let cancelled = false;
     const t = window.setTimeout(async () => {
       if (cancelled) return;
-      if ((window as any).__ATTENDX_BANNER_OPEN__) return;
-      if (user?.hasTakenAppTour === true) return;
+      if (user?.hasTakenAppTour === true) {
+        markTourResolved(true);
+        return;
+      }
 
       if (user?.hasTakenAppTour === false) {
         maybePromptTour("onboarding", { hasTakenAppTour: false });
@@ -85,17 +98,28 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
         }
         if (!taken) {
           maybePromptTour("onboarding", { hasTakenAppTour: false });
+        } else {
+          markTourResolved(true);
         }
       } catch {
-        // Offline or unreachable; wait for next online navigation
+        markTourResolved(true);
       }
-    }, 3400);
+    }, 550);
 
     return () => {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [isAuthenticated, user?.hasTakenAppTour, disabled, location.pathname, maybePromptTour]);
+  }, [
+    isAuthenticated,
+    user?.hasTakenAppTour,
+    disabled,
+    location.pathname,
+    maybePromptTour,
+    profileResolved,
+    activeOverlay,
+    markTourResolved,
+  ]);
 
   // 1. Navigate to the step's route, scroll target into view, and wait until settled BEFORE drawing the box
   useEffect(() => {
@@ -273,7 +297,7 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
       window.removeEventListener("resize", onResizeOrScroll);
       window.removeEventListener("scroll", onResizeOrScroll, true);
     };
-  }, [isTourActive, currentStep, location.pathname, navigate, disabled]);
+  }, [isTourActive, currentStep, navigate, disabled]);
 
   // 2. Auto-advance slideshow ONLY AFTER the target has scrolled & settled (pause on the final slide for user action)
   useEffect(() => {

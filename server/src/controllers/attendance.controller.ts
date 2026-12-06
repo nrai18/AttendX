@@ -7,13 +7,17 @@ import { redisClient } from "../lib/redis";
 import { prisma } from "../lib/prisma";
 
 export class AttendanceController {
+  private static getTodayIstKey(): string {
+    return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  }
+
   static async getTodayAgenda(req: AuthenticatedRequest, res: Response) {
     const { date, force } = req.query;
     if (!date || typeof date !== "string") {
       return res.status(400).json({ message: "Date is required (YYYY-MM-DD)" });
     }
 
-    const cacheKey = `agenda:v4:${date}`;
+    const cacheKey = `agenda:v4:${date}:${AttendanceController.getTodayIstKey()}`;
     if (force === "true") {
       await CacheService.del(req.user!.userId, cacheKey);
     }
@@ -101,10 +105,11 @@ export class AttendanceController {
       );
       resolvedSemId = activeSem?.id;
     }
-    const cacheKey = `stats:${resolvedSemId || "default"}`;
+    const todayIst = AttendanceController.getTodayIstKey();
+    const cacheKey = `stats:${resolvedSemId || "default"}:${todayIst}`;
     if (force === "true") {
       await CacheService.del(req.user!.userId, cacheKey);
-      await CacheService.del(req.user!.userId, "stats:default");
+      await CacheService.del(req.user!.userId, `stats:default:${todayIst}`);
       await CacheService.invalidateUser(req.user!.userId);
     }
     const stats = await CacheService.getOrSet(
@@ -118,7 +123,7 @@ export class AttendanceController {
   static async getSingleSubjectStats(req: AuthenticatedRequest, res: Response) {
     const { subjectId } = req.params;
     const { force } = req.query;
-    const cacheKey = `singleStats:${subjectId}`;
+    const cacheKey = `singleStats:${subjectId}:${AttendanceController.getTodayIstKey()}`;
     if (force === "true") {
       await CacheService.del(req.user!.userId, cacheKey);
     }

@@ -18,7 +18,7 @@ export class PredictiveRagService {
   static async generateInsights(userId: string): Promise<PredictiveInsightsResult> {
     try {
       // 1. Fetch user attendance logs and subject data for active semester
-      const { logs, subjects } = await CacheService.getOrSet(userId, "logs:all:all", () => AttendanceService.getAttendanceLogs(userId, {}));
+      const { logs, subjects } = await CacheService.getOrSet(userId, "logs:v4:all:all", () => AttendanceService.getAttendanceLogs(userId, {}));
 
       // Fetch user profile target if available
       const user = await prisma.user.findUnique({
@@ -50,26 +50,24 @@ export class PredictiveRagService {
       const overallPercentage =
         totalConducted > 0 ? (totalAttended / totalConducted) * 100 : 100;
 
-      // Planned leave buffer formula: floor((A - target*T) / target)
+      // Planned leave buffer formula (integer-scaled to avoid floating-point drift)
       const safeLeaveAllowance =
-        overallPercentage >= globalTarget && totalConducted > 0
+        overallPercentage >= globalTarget && totalConducted > 0 && globalTarget > 0
           ? Math.max(
               0,
               Math.floor(
-                (totalAttended - (globalTarget / 100) * totalConducted) /
-                  (globalTarget / 100)
+                (100 * totalAttended - globalTarget * totalConducted) / globalTarget
               )
             )
           : 0;
 
-      // Recovery required formula: ceil((target*T - A) / (1 - target))
+      // Recovery required formula
       const requiredToRecover =
         overallPercentage < globalTarget && globalTarget < 100
           ? Math.max(
               0,
               Math.ceil(
-                ((globalTarget / 100) * totalConducted - totalAttended) /
-                  (1 - globalTarget / 100)
+                (globalTarget * totalConducted - 100 * totalAttended) / (100 - globalTarget)
               )
             )
           : 0;
@@ -181,12 +179,14 @@ export class PredictiveRagService {
           const subSafeBuffer =
             typeof s.canMiss === "number"
               ? s.canMiss
-              : Math.max(0, Math.floor((subAttended - (globalTarget / 100) * subTotal) / (globalTarget / 100)));
+              : globalTarget > 0
+              ? Math.max(0, Math.floor((100 * subAttended - globalTarget * subTotal) / globalTarget))
+              : 0;
           const subNeedAttend =
             typeof s.needAttend === "number"
               ? s.needAttend
               : subPct < globalTarget && globalTarget < 100
-              ? Math.ceil(((globalTarget / 100) * subTotal - subAttended) / (1 - globalTarget / 100))
+              ? Math.ceil((globalTarget * subTotal - 100 * subAttended) / (100 - globalTarget))
               : 0;
           return {
             name: s.name,

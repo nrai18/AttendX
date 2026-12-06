@@ -17,6 +17,7 @@ router.get("/", authenticate, async (req, res) => {
             classroom: {
               deletedAt: null,
               members: { some: { userId } },
+              NOT: { deniedPosterIds: { has: `removed:${userId}` } },
             },
           },
         ],
@@ -41,8 +42,9 @@ router.post("/", authenticate, async (req, res) => {
     if (classroomId) {
       const membership = await prisma.classroomMember.findUnique({
         where: { classroomId_userId: { classroomId, userId } },
+        include: { classroom: { select: { deniedPosterIds: true } } },
       });
-      if (!membership) {
+      if (!membership || membership.classroom?.deniedPosterIds?.includes(`removed:${userId}`)) {
         return res.status(403).json({ error: "Not a member of this classroom" });
       }
     }
@@ -175,6 +177,7 @@ const toggleHandler = async (req: any, res: any) => {
             classroom: {
               deletedAt: null,
               members: { some: { userId } },
+              NOT: { deniedPosterIds: { has: `removed:${userId}` } },
             },
           },
         ],

@@ -4,7 +4,7 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import { Preferences } from "@capacitor/preferences";
 import { Capacitor } from "@capacitor/core";
 import { api } from "../lib/api";
-import { useAuthStore } from "./authStore";
+import { useAuthStore, getAuthEpoch } from "./authStore";
 
 export interface QueuedRequest {
   id: string;
@@ -119,7 +119,12 @@ export const useOfflineStore = create<OfflineState>()(
             };
             const hasLaterSameEndpoint = state.queue
               .slice(existingIdx + 1)
-              .some((q) => q.url === req.url || (req.tempId && JSON.stringify(q.data || "").includes(req.tempId)));
+              .some(
+                (q) =>
+                  q.url === req.url ||
+                  (req.url?.startsWith("/attendance/") && q.url?.startsWith("/attendance/")) ||
+                  (req.tempId && JSON.stringify(q.data || "").includes(req.tempId))
+              );
             const nextQueue = hasLaterSameEndpoint
               ? [
                   ...state.queue.slice(0, existingIdx),
@@ -182,38 +187,37 @@ export const useOfflineStore = create<OfflineState>()(
           }
         }, 45000);
         // Pre-Flight Check: Never replay if the backend server is offline or restarting
-        let isBackendReachable = false;
+        const startAuthEpoch = getAuthEpoch();
         try {
-          const check = await api.get("/health", {
-            timeout: 1500,
-            headers: { "X-Offline-Retry": "true" },
-          } as any);
-          isBackendReachable = check.status === 200;
-        } catch {
-          isBackendReachable = false;
-        }
+          let isBackendReachable = false;
+          try {
+            const check = await api.get("/health", {
+              timeout: 1500,
+              headers: { "X-Offline-Retry": "true" },
+            } as any);
+            isBackendReachable = check.status === 200;
+          } catch {
+            isBackendReachable = false;
+          }
 
-        if (!isBackendReachable) {
-          console.log(
-            "%c[offlineStore] ⏸️ Backend is unreachable / offline. Queue safely preserved in storage.",
-            "color: #f59e0b; font-weight: bold;"
+          if (!isBackendReachable || getAuthEpoch() !== startAuthEpoch) {
+            if (!isBackendReachable) {
+              console.log(
+                "%c[offlineStore] ⏸️ Backend is unreachable / offline. Queue safely preserved in storage.",
+                "color: #f59e0b; font-weight: bold;"
+              );
+            }
+            return;
+          }
+
+          console.group(
+            `%c[AttendX Sync Engine] 🔄 Reconnected • Processing ${queue.length} Queued Action(s)`,
+            "background: #0284c7; color: #ffffff; font-weight: bold; padding: 4px 8px; border-radius: 4px;",
           );
-          isFlushingMutex = false;
-          set({ isSyncing: false });
-          clearTimeout(syncWatchdogTimer);
-          return;
-        }
 
-        console.group(
-          `%c[AttendX Sync Engine] 🔄 Reconnected • Processing ${queue.length} Queued Action(s)`,
-          "background: #0284c7; color: #ffffff; font-weight: bold; padding: 4px 8px; border-radius: 4px;",
-        );
-
-        let successCount = 0;
-        let conflictCount = 0;
-        const syncedItems: Array<{ id: string; method: string; url: string; summary: string }> = [];
-
-        try {
+          let successCount = 0;
+          let conflictCount = 0;
+          const syncedItems: Array<{ id: string; method: string; url: string; summary: string }> = [];
           // Deduplicate onboarding-status and identical duplicate mutations (preserving toggle sequences)
           const seenSignatures = new Set<string>();
           const deduplicatedQueue: QueuedRequest[] = [];
@@ -544,13 +548,14 @@ export const useOfflineStore = create<OfflineState>()(
             }),
           );
 
-          // If we mutated anything (success or dropped conflict), force UI and stores to refresh
-          if (successCount > 0 || conflictCount > 0) {
+          // If we mutated anything (success or dropped conflict) and auth session is still current, resync UI
+          if ((successCount > 0 || conflictCount > 0) && getAuthEpoch() === startAuthEpoch) {
             try {
-              const [{ useCacheStore }, { useAttendanceStore }] = await Promise.all([
+              const [{ useCacheStore }, { useAttendanceStore, invalidateInFlightStats }] = await Promise.all([
                 import("./cacheStore"),
                 import("./attendanceStore"),
               ]);
+              invalidateInFlightStats();
               const cache = useCacheStore.getState();
               // Clear potentially stale snapshots so pages pull authoritative post-flush data
               useCacheStore.setState({
@@ -707,6 +712,7 @@ if (typeof window !== "undefined") {
   });
   // Periodic auto-sync heartbeat whenever mutations are pending
   setInterval(() => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
     const state = useOfflineStore.getState();
     if (state.queue.length > 0 && !state.isSyncing) {
       const head = state.queue[0];

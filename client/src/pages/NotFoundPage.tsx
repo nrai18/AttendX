@@ -19,13 +19,13 @@ export const NotFoundPage: React.FC = () => {
     : "We couldn't find the page you were looking for. It might have been moved, deleted, or perhaps it never existed.";
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[85vh] w-full space-y-2 text-center px-4 select-none">
+    <div className="flex flex-col items-center justify-center min-h-[85dvh] w-full space-y-2 text-center px-4 select-none">
       
       {/* 404 Text */}
       <div className="flex items-center justify-center gap-2 mb-[-20px] z-10">
-        <h1 className="text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] -rotate-6 drop-shadow-lg">4</h1>
-        <h1 className="text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] rotate-2 drop-shadow-lg">0</h1>
-        <h1 className="text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] -rotate-3 drop-shadow-lg">4</h1>
+        <h1 className="text-[92px] sm:text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] -rotate-6 drop-shadow-lg">4</h1>
+        <h1 className="text-[92px] sm:text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] rotate-2 drop-shadow-lg">0</h1>
+        <h1 className="text-[92px] sm:text-[120px] md:text-[150px] leading-none font-black tracking-tighter text-[#eab308] -rotate-3 drop-shadow-lg">4</h1>
       </div>
 
       {/* The Hole and Character SVG */}

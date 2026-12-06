@@ -11,8 +11,19 @@ export class CacheService {
   private static L1_TTL_MS = 30 * 60 * 1000; // 30 minutes fresh L1 in-memory cache
   private static L1_STALE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours stale-while-revalidate L1 retention
   private static MAX_REDIS_PAYLOAD_BYTES = 32 * 1024; // Keep >32KB payloads in L1 only to prevent WAN write ECONNRESET
+  private static MAX_L1_ENTRIES = 2500;
   private static readonly BOOT_EPOCH = Date.now().toString(36);
   private static l1Cache = new Map<string, L1Entry>();
+
+  private static setL1Entry(key: string, entry: L1Entry): void {
+    if (this.l1Cache.has(key)) {
+      this.l1Cache.delete(key);
+    } else if (this.l1Cache.size >= this.MAX_L1_ENTRIES) {
+      const oldestKey = this.l1Cache.keys().next().value;
+      if (oldestKey !== undefined) this.l1Cache.delete(oldestKey);
+    }
+    this.l1Cache.set(key, entry);
+  }
   private static pendingFetches = new Map<string, Promise<any>>();
   private static bgRefreshes = new Set<string>();
   private static userGenerations = new Map<string, number>();
@@ -106,7 +117,7 @@ export class CacheService {
     try {
       const parsed = JSON.parse(data) as T;
       const now = Date.now();
-      this.l1Cache.set(key, {
+      this.setL1Entry(key, {
         value: parsed,
         freshUntil: now + this.L1_TTL_MS,
         staleUntil: now + this.L1_STALE_TTL_MS,
@@ -118,6 +129,9 @@ export class CacheService {
   }
 
   private static buildKey(userId: string, specificKey: string): string {
+    if (specificKey.startsWith("pref:")) {
+      return `cache:v4:${this.BOOT_EPOCH}:${userId}:pref:${specificKey}`;
+    }
     const gen = this.userGenerations.get(userId) || 0;
     return `cache:v4:${this.BOOT_EPOCH}:${userId}:g${gen}:${specificKey}`;
   }
@@ -139,7 +153,7 @@ export class CacheService {
     // Never persist empty subjects in long-lived Redis; keep in short L1 only
     if (specificKey.startsWith("subjects:") && Array.isArray(value) && value.length === 0) {
       const now = Date.now();
-      this.l1Cache.set(fullKey, {
+      this.setL1Entry(fullKey, {
         value,
         freshUntil: now + 2000,
         staleUntil: now + 2000,
@@ -149,7 +163,7 @@ export class CacheService {
     // Never persist empty timetable slots in long-lived Redis; keep in short L1 only (prevents sticky blank schedules)
     if (specificKey.startsWith("timetable:") && Array.isArray(value) && value.length === 0) {
       const now = Date.now();
-      this.l1Cache.set(fullKey, {
+      this.setL1Entry(fullKey, {
         value,
         freshUntil: now + 2000,
         staleUntil: now + 2000,
@@ -157,7 +171,7 @@ export class CacheService {
       return;
     }
     const now = Date.now();
-    this.l1Cache.set(fullKey, {
+    this.setL1Entry(fullKey, {
       value,
       freshUntil: now + this.L1_TTL_MS,
       staleUntil: now + this.L1_STALE_TTL_MS,
@@ -169,10 +183,13 @@ export class CacheService {
     try {
       const serialized = JSON.stringify(value);
       if (serialized.length > this.MAX_REDIS_PAYLOAD_BYTES) return;
-      Promise.all([
+      const redisOps: Promise<any>[] = [
         this.withFastTimeout(redisClient.set(fullKey, serialized, 'EX', this.TTL), 1500),
-        this.withFastTimeout(redisClient.sadd(`user_keys:v4:${userId}`, fullKey), 1500),
-      ]).catch(() => {});
+      ];
+      if (!specificKey.startsWith("pref:")) {
+        redisOps.push(this.withFastTimeout(redisClient.sadd(`user_keys:v4:${userId}`, fullKey), 1500));
+      }
+      Promise.all(redisOps).catch(() => {});
     } catch {
       // Ignore serialization errors
     }
@@ -289,7 +306,7 @@ export class CacheService {
       `cache:v4:${this.BOOT_EPOCH}:${userId}:`,
     ];
     for (const key of this.l1Cache.keys()) {
-      if (prefixes.some((p) => key.startsWith(p))) {
+      if (prefixes.some((p) => key.startsWith(p)) && !key.includes(":pref:")) {
         this.l1Cache.delete(key);
       }
     }

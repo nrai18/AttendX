@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { Capacitor } from '@capacitor/core';
 import { Loader2, CheckCircle2, CheckCheck, XCircle, AlertCircle, PartyPopper, BookOpen, Palmtree, Timer, TrendingUp, TrendingDown, Plus, MessageSquare, Sparkles, ChevronRight, ChevronLeft, X, Trash2, GraduationCap, RotateCcw, Calendar, CalendarDays, Pencil } from "lucide-react";
 import { PageSkeleton } from "../../components/common/PageSkeleton";
@@ -16,6 +17,7 @@ import { useAttendanceStore } from "../../stores/attendanceStore";
 import { matchLogDate } from "./CalendarPage";
 import { triggerAttendancePopup, useAnimationPopupStore, AnimationType } from "../../stores/animationPopupStore";
 import { useTourStore } from "../../stores/tourStore";
+import { useOverlayQueueStore } from "../../stores/overlayQueueStore";
 import { HOLIDAY_ASSETS } from "../../constants/holidayAssets";
 import { HolidayIconRenderer } from "../../components/common/HolidayIconRenderer";
 import { HolidayGreetingOverlay } from "../../components/common/HolidayGreetingOverlay";
@@ -623,14 +625,15 @@ export const TodayPage = () => {
         { replace: true },
       );
     } else if (action === "quick_log") {
-      setTimeout(() => {
+      let ringTimer: ReturnType<typeof setTimeout> | null = null;
+      const scrollTimer = setTimeout(() => {
         const firstUnmarked = agenda.find((a) => !a.status);
         if (firstUnmarked) {
           const el = document.getElementById(`agenda-item-${firstUnmarked.id}`);
           if (el) {
             el.scrollIntoView({ behavior: "smooth", block: "center" });
             el.classList.add("ring-2", "ring-emerald-500", "ring-offset-2");
-            setTimeout(
+            ringTimer = setTimeout(
               () =>
                 el.classList.remove(
                   "ring-2",
@@ -657,6 +660,11 @@ export const TodayPage = () => {
         },
         { replace: true },
       );
+
+      return () => {
+        clearTimeout(scrollTimer);
+        if (ringTimer) clearTimeout(ringTimer);
+      };
     }
   }, [searchParams, agenda, setSearchParams]);
   const isEventMatchingDate = (ev: any, dateStr: string): boolean => {
@@ -777,6 +785,44 @@ export const TodayPage = () => {
   ]);
   const [isCreateSemesterOpen, setIsCreateSemesterOpen] = useState(false);
   const [isTransitionModalOpen, setIsTransitionModalOpen] = useState(false);
+  const [pendingTransitionPrompt, setPendingTransitionPrompt] = useState(false);
+  const {
+    profileResolved,
+    tourResolved,
+    bannerResolved,
+    activeOverlay,
+    claimOverlay,
+    releaseOverlay,
+  } = useOverlayQueueStore();
+
+  // Priority 4: open SemesterTransitionModal only after Personal Details (1), Tour (2), and Banner (3) settle
+  useEffect(() => {
+    if (!pendingTransitionPrompt) return;
+    if (!profileResolved || !tourResolved || !bannerResolved) return;
+    if (activeOverlay !== null || (window as any).__ATTENDX_FORCED_UPDATE__) return;
+
+    const timer = window.setTimeout(() => {
+      if ((window as any).__ATTENDX_FORCED_UPDATE__) return;
+      if (claimOverlay("transition")) {
+        setPendingTransitionPrompt(false);
+        setIsTransitionModalOpen(true);
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    pendingTransitionPrompt,
+    profileResolved,
+    tourResolved,
+    bannerResolved,
+    activeOverlay,
+    claimOverlay,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      releaseOverlay("transition");
+    };
+  }, [releaseOverlay]);
   const [transitionStatus, setTransitionStatus] = useState<any>(() => {
     return useCacheStore.getState().semester?.transitionStatus ?? null;
   });
@@ -975,6 +1021,7 @@ export const TodayPage = () => {
       }
       if (isTransitionModalOpen) {
         setIsTransitionModalOpen(false);
+        releaseOverlay("transition");
         return true;
       }
       return false;
@@ -2629,13 +2676,13 @@ export const TodayPage = () => {
             hasPromptParam ||
             now > semEndDate ||
             Boolean(fetchedTrStatus?.shouldPromptTransition);
-          if (shouldPrompt && !useTourStore.getState().isTourActive && !useTourStore.getState().isEntryOpen && !(window as any).__ATTENDX_FORCED_UPDATE__) {
+          if (shouldPrompt && !(window as any).__ATTENDX_FORCED_UPDATE__) {
             const stageKey = fetchedTrStatus?.transitionStage || "all_done";
             const dismissed = sessionStorage.getItem(
               `attendx_dismissed_transition_${semData.id}_${stageKey}`,
             );
             if (!dismissed) {
-              setIsTransitionModalOpen(true);
+              setPendingTransitionPrompt(true);
             }
           }
           if (hasPromptParam) {
@@ -2670,6 +2717,13 @@ export const TodayPage = () => {
         }
 
         if (res.status === "fulfilled") {
+          if (
+            signal?.aborted ||
+            reqDate !== targetDateStrRef.current ||
+            myFetchSeq !== fetchSeqRef.current
+          ) {
+            return;
+          }
           nextAgenda = Array.isArray(res.value.data) ? res.value.data : [];
           // Self-heal ONLY if active timetable slots exist in cache
           if (
@@ -3017,16 +3071,19 @@ export const TodayPage = () => {
         clearTimeout(debounceUpdateTimerRef.current);
       debounceUpdateTimerRef.current = setTimeout(() => {
         delete inFlightFetchPromiseRef.current[targetDateStrRef.current];
-        fetchData(targetDateStrRef.current, undefined, true);
+        fetchData(targetDateStrRef.current, controller.signal, true);
         fetchStats();
       }, 100);
     };
 
-    const handleSemesterChange = () => {
+    const handleSemesterChange = (e?: any) => {
+      if (e?.type === "timetable-updated" && e?.detail?.source === "today-page") {
+        return;
+      }
       hasVerifiedSemesterRef.current = false;
       delete inFlightFetchPromiseRef.current[targetDateStrRef.current];
       useCacheStore.getState().setCache("today", null);
-      fetchData(targetDateStrRef.current);
+      fetchData(targetDateStrRef.current, controller.signal);
       fetchStats();
     };
 
@@ -3120,7 +3177,18 @@ export const TodayPage = () => {
 
     // Settle on the matched date first so rapid < / > navigation checks the date before running the animation once
     const settleTimer = setTimeout(() => {
-      if ((window as any).__ATTENDX_FORCED_UPDATE__ || (window as any).__ATTENDX_BANNER_OPEN__) return;
+      if (
+        (window as any).__ATTENDX_FORCED_UPDATE__ ||
+        (window as any).__ATTENDX_BANNER_OPEN__ ||
+        !profileResolved ||
+        !tourResolved ||
+        !bannerResolved ||
+        pendingTransitionPrompt ||
+        isTransitionModalOpen ||
+        activeOverlay !== null
+      ) {
+        return;
+      }
       if (useTourStore.getState().isTourActive || useTourStore.getState().isEntryOpen) return;
       if (targetDateStrRef.current !== targetDateStr) return;
       if (
@@ -3148,6 +3216,12 @@ export const TodayPage = () => {
     targetDateStr,
     isBirthday,
     isTourOpenOrActive,
+    profileResolved,
+    tourResolved,
+    bannerResolved,
+    pendingTransitionPrompt,
+    isTransitionModalOpen,
+    activeOverlay,
   ]);
 
   const markAttendance = async (
@@ -4967,7 +5041,7 @@ export const TodayPage = () => {
                           onClick={() => handleStatusClick(item, "present")}
                           className={`flex-1 sm:flex-none justify-center flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap cursor-pointer transition-[transform,opacity] duration-75 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
                             ["present", "attended", "medical", "od"].includes(String(item.status || "").toLowerCase())
-                              ? "bg-emerald-500 text-white font-bold shadow-md shadow-emerald-500/20"
+                              ? "preserve-dark bg-emerald-500 text-white font-bold shadow-md shadow-emerald-500/20"
                               : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 hover:text-emerald-600"
                           }`}
                         >
@@ -4978,7 +5052,7 @@ export const TodayPage = () => {
                           onClick={() => handleStatusClick(item, "absent")}
                           className={`flex-1 sm:flex-none justify-center flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap cursor-pointer transition-[transform,opacity] duration-75 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
                             ["absent", "missed"].includes(String(item.status || "").toLowerCase())
-                              ? "bg-rose-500 text-white font-bold shadow-md shadow-rose-500/20"
+                              ? "preserve-dark bg-rose-500 text-white font-bold shadow-md shadow-rose-500/20"
                               : "bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 hover:text-rose-600"
                           }`}
                         >
@@ -4989,7 +5063,7 @@ export const TodayPage = () => {
                           onClick={() => handleStatusClick(item, "off")}
                           className={`flex-1 sm:flex-none justify-center flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap cursor-pointer transition-[transform,opacity] duration-75 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
                             ["off", "cancelled"].includes(String(item.status || "").toLowerCase())
-                              ? "bg-amber-500 text-white font-bold shadow-md shadow-amber-500/20"
+                              ? "preserve-dark bg-amber-500 text-white font-bold shadow-md shadow-amber-500/20"
                               : "bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 hover:text-amber-600"
                           }`}
                         >
@@ -5033,13 +5107,13 @@ export const TodayPage = () => {
         )}
 
         {/* Contextual Remark Modal */}
-        {selectedRemarkItem && (
+        {selectedRemarkItem && typeof document !== "undefined" && createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-white/50 dark:bg-black/60 backdrop-blur-md animate-in fade-in duration-200 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 bg-white/50 dark:bg-black/60 backdrop-blur-md animate-in fade-in duration-200 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]"
             onClick={() => setSelectedRemarkItem(null)}
           >
             <div
-              className="bg-white/90 dark:bg-card/90 backdrop-blur-2xl border border-slate-900/10 dark:border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto"
+              className="bg-white/95 dark:bg-card/95 backdrop-blur-2xl border border-slate-900/10 dark:border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-2">
@@ -5141,13 +5215,14 @@ export const TodayPage = () => {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
 
         {/* Add Extra Lecture Modal */}
-        {isAddExtraModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-white/50 dark:bg-black/60 backdrop-blur-md animate-in fade-in duration-200 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
-            <div className="bg-white/90 dark:bg-card/90 backdrop-blur-2xl border border-slate-900/10 dark:border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 relative max-h-[82vh] flex flex-col overflow-hidden">
+        {isAddExtraModalOpen && typeof document !== "undefined" && createPortal(
+          <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 bg-white/50 dark:bg-black/60 backdrop-blur-md animate-in fade-in duration-200 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
+            <div className="bg-white/95 dark:bg-card/95 backdrop-blur-2xl border border-slate-900/10 dark:border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 relative max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden">
               <div className="flex items-center justify-between shrink-0 border-b border-border/40 pb-3">
                 <h3 className="text-lg sm:text-xl font-extrabold text-foreground tracking-tight">
                   Add extra class
@@ -5259,13 +5334,14 @@ export const TodayPage = () => {
                 )}
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
 
         {/* Mark Full Day Modal */}
-        {showMarkFullDayModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-card border border-border/80 rounded-3xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 relative max-h-[90vh] flex flex-col overflow-hidden">
+        {showMarkFullDayModal && typeof document !== "undefined" && createPortal(
+          <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+            <div className="bg-card border border-border/80 rounded-3xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 relative max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden min-h-0">
               {/* Modal Header */}
               <div className="flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2.5">
@@ -5462,7 +5538,7 @@ export const TodayPage = () => {
                       onClick={() =>
                         handleMarkFullDayAction("absent", absentRemark)
                       }
-                      className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 shadow-md shadow-rose-600/20"
+                      className="preserve-dark flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 shadow-md shadow-rose-600/20"
                     >
                       {isMarkingFullDay ? "Marking..." : "Confirm Absent"}
                     </button>
@@ -5470,7 +5546,8 @@ export const TodayPage = () => {
                 </div>
               )}
             </div>
-          </div>
+          </div>,
+          document.body
         )}
 
         <CreateSemesterModal
@@ -5503,6 +5580,7 @@ export const TodayPage = () => {
           isOpen={isTransitionModalOpen}
           onClose={() => {
             setIsTransitionModalOpen(false);
+            releaseOverlay("transition");
             if (activeSemester?.id) {
               sessionStorage.setItem(
                 `attendx_dismissed_transition_${activeSemester.id}_${transitionStatus?.transitionStage || "all_done"}`,

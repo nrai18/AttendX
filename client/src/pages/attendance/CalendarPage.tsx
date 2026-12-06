@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { format, subMonths, addMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek, isSameMonth, isSameDay, addDays } from "date-fns";
 import { PageSkeleton } from "../../components/common/PageSkeleton";
 import { ChevronLeft, ChevronRight, Loader2, MessageSquare, Upload, CalendarDays } from "lucide-react";
@@ -2092,23 +2093,23 @@ export const CalendarPage = () => {
 
       {/* Mobile Agenda Modal */}
       <AnimatePresence>
-        {selectedMobileDate && (
+        {selectedMobileDate && typeof document !== "undefined" && createPortal(
           <>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedMobileDate(null)}
-              className="fixed inset-0 bg-background/80 backdrop-blur-sm z-[100] sm:hidden"
+              className="fixed inset-0 bg-background/80 backdrop-blur-sm z-[115] sm:hidden"
             />
             <motion.div
               {...swipeHandlers}
               initial={{ opacity: 0, y: 100 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 100 }}
-              className="fixed bottom-0 left-0 right-0 bg-card border-t border-border rounded-t-3xl p-6 z-[101] shadow-2xl sm:hidden flex flex-col max-h-[80vh]"
+              className="fixed bottom-0 left-0 right-0 bg-card border-t border-border rounded-t-3xl p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-[116] shadow-2xl sm:hidden flex flex-col max-h-[85dvh]"
             >
-              <div className="w-12 h-1.5 bg-muted rounded-full mx-auto mb-6" />
+              <div className="w-12 h-1.5 bg-muted rounded-full mx-auto mb-6 shrink-0" />
               
               {/* Agenda Content */}
               {(() => {
@@ -2117,7 +2118,7 @@ export const CalendarPage = () => {
                 const status = data?.days?.[selectedMobileDate] || "not_marked";
                 
                 return (
-                  <div className="flex flex-col gap-4 overflow-y-auto">
+                  <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto">
                     {/* Header */}
                     <div className="flex justify-between items-center pb-3 border-b border-border">
                       <h3 className="text-xl font-bold text-foreground">
@@ -2275,7 +2276,8 @@ export const CalendarPage = () => {
                 );
               })()}
             </motion.div>
-          </>
+          </>,
+          document.body
         )}
       </AnimatePresence>
     </div>

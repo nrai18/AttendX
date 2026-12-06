@@ -159,12 +159,23 @@ export class SubjectService {
 
   static async mergeSubjects(userId: string, merges: { targetId: string, sourceId: string }[]) {
     const results = [];
-    
+    const remappedIds = new Map<string, string>();
+    const resolveRedirectedId = (id: string) => {
+      let cur = id;
+      const visited = new Set<string>();
+      while (remappedIds.has(cur) && !visited.has(cur)) {
+        visited.add(cur);
+        cur = remappedIds.get(cur)!;
+      }
+      return cur;
+    };
+
     // Execute merges sequentially to avoid deadlocks
     for (const merge of merges) {
-      const { targetId, sourceId } = merge;
-      
-      if (sourceId === targetId) continue;
+      const targetId = resolveRedirectedId(merge.targetId);
+      const sourceId = resolveRedirectedId(merge.sourceId);
+
+      if (!targetId || !sourceId || sourceId === targetId) continue;
       
       try {
         await prisma.$transaction(async (tx) => {
@@ -187,11 +198,12 @@ export class SubjectService {
           const slotMapping = new Map<string, string>(); // sourceSlotId -> targetSlotId
 
           for (const sSlot of sourceSlots) {
-            // Find duplicate slot in target (same day, same start and end time)
+            // Find duplicate slot in target (same day, start/end time, slotType, and active status)
             const matchingTargetSlot = targetSlots.find(tSlot => 
               tSlot.dayOfWeek === sSlot.dayOfWeek &&
               normTime(tSlot.startTime) === normTime(sSlot.startTime) &&
               normTime(tSlot.endTime) === normTime(sSlot.endTime) &&
+              (tSlot.slotType || "lecture").toLowerCase() === (sSlot.slotType || "lecture").toLowerCase() &&
               ((tSlot.validUntil === null && sSlot.validUntil === null) ||
                (tSlot.validUntil !== null && sSlot.validUntil !== null))
             );
@@ -223,17 +235,20 @@ export class SubjectService {
           
           const dateKeyOf = (d: Date | string) => {
             const dt = new Date(d);
-            return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+            const ist = new Date(dt.getTime() + 5.5 * 3600 * 1000);
+            return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(ist.getUTCDate()).padStart(2, '0')}`;
           };
 
           for (const log of sourceLogs) {
-            const mappedSlotId = slotMapping.get(log.timetableSlotId || "") || log.timetableSlotId;
+            const mappedSlotId = log.timetableSlotId ? (slotMapping.get(log.timetableSlotId) || log.timetableSlotId) : null;
             const logDateKey = dateKeyOf(log.date);
 
-            // Handle collision strictly against unique constraint: `[userId, subjectId, date, timetableSlotId]`
-            const collision = targetLogs.find(t => 
-              dateKeyOf(t.date) === logDateKey && 
-              (t.timetableSlotId || null) === (mappedSlotId || null)
+            // Handle collision against unique constraint `[userId, subjectId, date, timetableSlotId]`
+            // while preserving distinct extra-class override logs on the same day.
+            const collision = targetLogs.find(t =>
+              dateKeyOf(t.date) === logDateKey &&
+              (t.timetableSlotId || null) === mappedSlotId &&
+              (mappedSlotId !== null || (t.overrideId || null) === (log.overrideId || null))
             );
             
             if (collision) {
@@ -293,6 +308,7 @@ export class SubjectService {
           await tx.subject.delete({ where: { id: sourceId } });
         });
         
+        remappedIds.set(sourceId, targetId);
         results.push({ targetId, sourceId, merged: true });
       } catch (error: any) {
         console.error(`Failed to merge ${sourceId} into ${targetId}:`, error);

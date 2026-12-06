@@ -1,8 +1,8 @@
 import cron from 'node-cron';
 import { BirthdayService } from './birthday.service';
 import { prisma } from '../lib/prisma';
-import { EmailService } from './email.service';
 import { PushNotificationService } from './push_notification.service';
+import { redisClient } from '../lib/redis';
 
 export class CronService {
   static init() {
@@ -19,39 +19,29 @@ export class CronService {
       timezone: 'Asia/Kolkata'
     });
 
-    // AI-H08 FIX: Schedule Weekly Reports (Friday 6:00 PM IST - after classes end)
-    cron.schedule('0 18 * * 5', async () => {
-      console.log('[Cron] Running weekly reports...');
-      try {
-        const users = await prisma.user.findMany({ where: { role: 'student' } });
-        // NOTE: Actually computing stats and sending emails requires the full copilot logic or a direct service.
-        // As a placeholder, we log this. The full implementation would loop users and call EmailService.sendWeeklyReport.
-        console.log(`[Cron] Would send weekly reports to ${users.length} users (Implementation required)`);
-      } catch (e) { console.error(e); }
-    }, { timezone: 'Asia/Kolkata' });
-
-    // AI-H08 FIX: Schedule Monthly Reports (1st of every month 8:00 AM IST)
-    cron.schedule('0 8 1 * *', async () => {
-      console.log('[Cron] Running monthly reports...');
-      try {
-        const users = await prisma.user.findMany({ where: { role: 'student' } });
-        console.log(`[Cron] Would send monthly reports to ${users.length} users (Implementation required)`);
-      } catch (e) { console.error(e); }
-    }, { timezone: 'Asia/Kolkata' });
+    // Weekly/Monthly report crons intentionally omitted until real batch dispatcher is enabled (avoids waking serverless DB with no-op queries)
 
     // Schedule Daily Semester End Check (9:00 AM IST)
     cron.schedule('0 9 * * *', async () => {
       console.log('[Cron] Checking for completed semesters...');
       try {
-        const today = new Date();
+        const nowIstIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const todayIstMidnightUtc = new Date(`${nowIstIso}T00:00:00.000Z`);
         const activeSemesters = await prisma.semester.findMany({
           where: {
             isActive: true,
-            endDate: { lte: today }
+            endDate: { lt: todayIstMidnightUtc }
           }
         });
 
         for (const sem of activeSemesters) {
+          if (redisClient.status === 'ready') {
+            try {
+              const acquired = await redisClient.set(`semester_end_notified:${sem.id}`, '1', 'EX', 90 * 24 * 60 * 60, 'NX');
+              if (!acquired) continue;
+            } catch {}
+          }
+
           const semNumMatch = sem.name.match(/semester\s*(\d+)/i);
           let nextSemName = "your next semester";
           if (semNumMatch) {

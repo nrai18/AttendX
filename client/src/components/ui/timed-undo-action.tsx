@@ -78,8 +78,8 @@ export const TimedUndoAction: FC<TimedUndoActionProps> = ({
             className={cn(
               "relative flex h-[42px] items-center justify-start overflow-hidden rounded-xl border transition-all duration-300",
               isDeleting
-                ? "bg-rose-950/80 border-rose-500/50 shadow-md shadow-rose-950/40 text-rose-100"
-                : "bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border-rose-500/25 hover:border-rose-500/40",
+                ? "preserve-dark bg-rose-950/90 border-rose-500/50 shadow-md shadow-rose-950/40 text-rose-100"
+                : "bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border-rose-500/25 hover:border-rose-500/40",
               disabled ? "opacity-50 cursor-not-allowed pointer-events-none" : "cursor-pointer"
             )}
             animate={{
@@ -109,7 +109,7 @@ export const TimedUndoAction: FC<TimedUndoActionProps> = ({
                 ) : (
                   <motion.div
                     key="delete-icon"
-                    className="flex items-center justify-center text-rose-400 shrink-0"
+                    className="flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0"
                     initial={{ opacity: 0, scale: 0.6 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.6 }}
@@ -125,7 +125,7 @@ export const TimedUndoAction: FC<TimedUndoActionProps> = ({
                   text={isDeleting ? undoLabel : deleteLabel}
                   className={cn(
                     "text-sm font-bold tracking-tight whitespace-nowrap",
-                    isDeleting ? "text-rose-100" : "text-rose-400"
+                    isDeleting ? "text-rose-100" : "text-rose-600 dark:text-rose-400"
                   )}
                 />
               </div>

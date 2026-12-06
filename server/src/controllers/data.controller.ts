@@ -43,6 +43,11 @@ export class DataController {
         return res.status(400).json({ error: "No zip file uploaded" });
       }
 
+      const { isZipMagicBuffer } = require("../utils/fileValidation");
+      if (!isZipMagicBuffer(req.file.buffer)) {
+        return res.status(400).json({ error: "Invalid ZIP format: expected a valid .zip backup archive." });
+      }
+
       await DataService.importData(req.user!.userId, req.file.buffer);
       await CacheService.invalidateUser(req.user!.userId);
 
@@ -51,7 +56,7 @@ export class DataController {
           req.user!.userId,
           req.file.buffer,
           req.file.originalname,
-          req.file.mimetype,
+          "application/zip",
           "BACKUP"
         );
       } catch (e) {
@@ -61,9 +66,15 @@ export class DataController {
       res.json({ success: true, message: "Data imported successfully" });
     } catch (error: any) {
       console.error("Import Error:", error);
+      const errMsg = String(error?.message || "").toLowerCase();
       const isClientError =
-        error.message?.includes("No active semester") ||
-        error.message?.includes("Invalid ZIP format");
+        errMsg.includes("no active semester") ||
+        errMsg.includes("invalid zip") ||
+        errMsg.includes("adm-zip") ||
+        errMsg.includes("end header") ||
+        errMsg.includes("invalid filename") ||
+        errMsg.includes("unsupported") ||
+        errMsg.includes("corrupt");
       res
         .status(isClientError ? 400 : 500)
         .json({ error: error.message || "Failed to import data" });

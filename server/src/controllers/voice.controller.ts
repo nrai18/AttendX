@@ -1,10 +1,90 @@
 import { Response } from "express";
 import { AuthenticatedRequest } from "../middleware/authenticate";
 import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
-import * as googleTTS from 'google-tts-api';
-import https from "https";
-
 import fs from "fs";
+
+function splitTtsChunks(text: string, maxLength = 200): string[] {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  if (!normalized) return [];
+  if (normalized.length <= maxLength) return [normalized];
+
+  const chunks: string[] = [];
+  let remaining = normalized;
+
+  while (remaining.length > maxLength) {
+    const window = remaining.slice(0, maxLength + 1);
+    let splitIdx = Math.max(
+      window.lastIndexOf('. '),
+      window.lastIndexOf('! '),
+      window.lastIndexOf('? '),
+      window.lastIndexOf(', '),
+      window.lastIndexOf(' ')
+    );
+    if (splitIdx <= 0) splitIdx = maxLength;
+    chunks.push(remaining.slice(0, splitIdx).trim());
+    remaining = remaining.slice(splitIdx).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+async function fetchGoogleTtsAudioBuffer(text: string, lang = 'en'): Promise<Buffer> {
+  const chunks = splitTtsChunks(text, 200);
+  if (chunks.length === 0) {
+    throw new Error('TTS input text is empty');
+  }
+
+  const buffers: Buffer[] = [];
+  for (const chunk of chunks) {
+    const payload = JSON.stringify([
+      [['jQ1olc', JSON.stringify([chunk, lang, null, 'null']), null, 'generic']],
+    ]);
+
+    const response = await fetch('https://translate.google.com/_/TranslateWebserverUi/data/batchexecute', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      },
+      body: `f.req=${encodeURIComponent(payload)}`,
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Google TTS request failed with status ${response.status}`);
+    }
+
+    const raw = await response.text();
+    let encodedAudio: string | null = null;
+
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('[[')) continue;
+      try {
+        const parsedLine = JSON.parse(trimmed);
+        const wrbEntry = Array.isArray(parsedLine)
+          ? parsedLine.find((item: any) => Array.isArray(item) && item[0] === 'wrb.fr' && typeof item[2] === 'string')
+          : null;
+        if (wrbEntry) {
+          const inner = JSON.parse(wrbEntry[2]);
+          if (Array.isArray(inner) && typeof inner[0] === 'string') {
+            encodedAudio = inner[0];
+            break;
+          }
+        }
+      } catch {
+        // Ignore non-payload lines in batchexecute stream
+      }
+    }
+
+    if (!encodedAudio) {
+      throw new Error('Failed to parse Google TTS audio payload');
+    }
+
+    buffers.push(Buffer.from(encodedAudio, 'base64'));
+  }
+
+  return Buffer.concat(buffers);
+}
 
 export class VoiceController {
   static async synthesize(req: AuthenticatedRequest, res: Response) {
@@ -72,14 +152,7 @@ export class VoiceController {
         console.warn(`[VoiceController] ElevenLabs TTS error (${error?.message || 'unknown'}). Falling back to Google TTS.`);
       }
       try {
-        const chunks = await googleTTS.getAllAudioBase64(text, {
-          lang: 'en',
-          slow: false,
-          host: 'https://translate.google.com',
-        });
-        
-        const buffers = chunks.map(c => Buffer.from(c.base64, 'base64'));
-        const finalBuffer = Buffer.concat(buffers);
+        const finalBuffer = await fetchGoogleTtsAudioBuffer(text, 'en');
 
         if (responseFormat === 'json') {
           res.set({
@@ -130,17 +203,16 @@ export class VoiceController {
         modelId: "scribe_v2"
       });
 
-      // Cleanup temp file
-      fs.unlink(req.file.path, (err) => {
-        if (err) console.error("Error deleting temp file:", err);
-      });
-
       res.json({ text: response.text });
     } catch (error) {
       console.error("ElevenLabs STT Error:", error);
       res.status(500).json({ error: "STT transcription failed" });
-      
-      fs.unlink(req.file.path, () => {});
+    } finally {
+      if (req.file?.path) {
+        fs.unlink(req.file.path, (err) => {
+          if (err && err.code !== "ENOENT") console.error("Error deleting temp file:", err);
+        });
+      }
     }
   }
 }

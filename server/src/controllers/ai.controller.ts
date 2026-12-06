@@ -55,10 +55,19 @@ export class AiController {
           ? req.headers["x-attendx-version"].trim()
           : "";
 
+      const {
+        user_id: _ignoredUid,
+        userId: _ignoredUserId,
+        session_id: _ignoredSid,
+        sessionId: _ignoredSessionId,
+        ...safeStudentContext
+      } = student_context || {};
+
       const enrichedContext = {
-        ...(student_context || {}),
-        user_id: student_context?.user_id || userId,
-        session_id: (req.user as any)?.sessionId || student_context?.session_id,
+        ...safeStudentContext,
+        user_id: userId,
+        userId,
+        session_id: (req.user as any)?.sessionId,
         device_meta: {
           mobileName:
             rawHardware ||

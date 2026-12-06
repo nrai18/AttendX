@@ -114,14 +114,25 @@ export async function idempotencyMiddleware(
     return next();
   }
 
+  // Skip unauthenticated and auth endpoints so tokens/credentials are never shared across NAT/campus IPs
+  const reqPath = (req.originalUrl || "").split("?")[0];
+  if (reqPath.startsWith("/api/auth")) {
+    return next();
+  }
+
+  const authHeader = req.header("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ") || authHeader.length < 24) {
+    return next();
+  }
+
   const rawKey = req.header("X-Idempotency-Key");
   if (!rawKey || rawKey.trim().length < 3 || rawKey.length > 128) {
     return next();
   }
 
-  const authHeader = req.header("Authorization") || "";
-  const tokenTail = authHeader.length > 16 ? authHeader.slice(-16) : req.ip || "anon";
-  const scopeKey = `${req.method.toUpperCase()}:${req.originalUrl}:${tokenTail}:${rawKey.trim()}`;
+  const crypto = require("crypto");
+  const tokenHash = crypto.createHash("sha256").update(authHeader).digest("hex").slice(0, 24);
+  const scopeKey = `${req.method.toUpperCase()}:${reqPath}:${tokenHash}:${rawKey.trim()}`;
 
   // 1. Check completed response cache
   const existing = await getCachedResponse(scopeKey);

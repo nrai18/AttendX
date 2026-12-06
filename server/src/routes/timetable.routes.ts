@@ -19,6 +19,7 @@ router.post("/slots", TimetableController.createSlot);
 router.patch("/slots/:id", TimetableController.updateSlot);
 router.put("/slots/:id", TimetableController.updateSlot);
 router.post("/slots/swap", TimetableController.swapSlots);
+router.post("/slots/merge", TimetableController.mergeSlots);
 router.post("/days/swap", TimetableController.swapDays);
 router.post("/days/shift", TimetableController.shiftDay);
 router.delete("/slots/:id", TimetableController.deleteSlot);

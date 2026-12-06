@@ -5,33 +5,33 @@ import { AcademicTemplateService } from "./academic_template.service";
 import { PushNotificationService } from "./push_notification.service";
 
 export class SemesterService {
-  private static async wipeSemesterRelations(semesterId: string, userId: string) {
+  private static async wipeSemesterRelations(semesterId: string, userId: string, tx: any = prisma) {
     // 1. Fetch relations by concrete indexed IDs in parallel
     const [, subjects, slots, overrides] = await Promise.all([
-      prisma.classroom.updateMany({
+      tx.classroom.updateMany({
         where: { semesterId },
         data: { semesterId: null }
       }),
-      prisma.subject.findMany({
+      tx.subject.findMany({
         where: { semesterId },
         select: { id: true }
       }),
-      prisma.timetableSlot.findMany({
+      tx.timetableSlot.findMany({
         where: { semesterId },
         select: { id: true }
       }),
-      prisma.timetableOverride.findMany({
+      tx.timetableOverride.findMany({
         where: { semesterId },
         select: { id: true }
       }),
     ]);
-    const subjectIds = subjects.map(s => s.id);
-    const slotIds = slots.map(s => s.id);
-    const overrideIds = overrides.map(o => o.id);
+    const subjectIds = subjects.map((s: { id: string }) => s.id);
+    const slotIds = slots.map((s: { id: string }) => s.id);
+    const overrideIds = overrides.map((o: { id: string }) => o.id);
 
     // 2. Detach notes/assignments, delete exports, and delete attendance by direct indexed FK columns
     const cleanupOps: Promise<any>[] = [
-      prisma.export.deleteMany({
+      tx.export.deleteMany({
         where: {
           OR: [
             { semesterId },
@@ -43,15 +43,15 @@ export class SemesterService {
 
     if (subjectIds.length > 0) {
       cleanupOps.push(
-        prisma.note.updateMany({
+        tx.note.updateMany({
           where: { subjectId: { in: subjectIds } },
           data: { subjectId: null }
         }),
-        prisma.assignment.updateMany({
+        tx.assignment.updateMany({
           where: { subjectId: { in: subjectIds } },
           data: { subjectId: null }
         }),
-        prisma.attendance.deleteMany({
+        tx.attendance.deleteMany({
           where: { userId, subjectId: { in: subjectIds } }
         })
       );
@@ -59,7 +59,7 @@ export class SemesterService {
 
     if (slotIds.length > 0) {
       cleanupOps.push(
-        prisma.attendance.deleteMany({
+        tx.attendance.deleteMany({
           where: { userId, timetableSlotId: { in: slotIds } }
         })
       );
@@ -67,7 +67,7 @@ export class SemesterService {
 
     if (overrideIds.length > 0) {
       cleanupOps.push(
-        prisma.attendance.deleteMany({
+        tx.attendance.deleteMany({
           where: { userId, overrideId: { in: overrideIds } }
         })
       );
@@ -77,12 +77,12 @@ export class SemesterService {
 
     // 3. Delete overrides, events, and slots, then subjects
     await Promise.all([
-      prisma.timetableOverride.deleteMany({ where: { semesterId } }),
-      prisma.event.deleteMany({ where: { semesterId } }),
+      tx.timetableOverride.deleteMany({ where: { semesterId } }),
+      tx.event.deleteMany({ where: { semesterId } }),
     ]);
-    await prisma.timetableSlot.deleteMany({ where: { semesterId } });
+    await tx.timetableSlot.deleteMany({ where: { semesterId } });
     if (subjectIds.length > 0) {
-      await prisma.subject.deleteMany({ where: { id: { in: subjectIds } } });
+      await tx.subject.deleteMany({ where: { id: { in: subjectIds } } });
     }
   }
 
@@ -96,8 +96,9 @@ export class SemesterService {
 
   static async createSemester(userId: string, data: any) {
     const semester = await prisma.$transaction(async (tx) => {
+      const isActive = data.isActive ?? true;
       // If setting active, deactivate others atomically
-      if (data.isActive) {
+      if (isActive) {
         await tx.semester.updateMany({
           where: { userId, isActive: true },
           data: { isActive: false },
@@ -110,7 +111,7 @@ export class SemesterService {
           name: data.name,
           startDate: new Date(data.startDate),
           endDate: new Date(data.endDate),
-          isActive: data.isActive ?? true,
+          isActive,
         },
       });
     });
@@ -494,39 +495,44 @@ export class SemesterService {
       orderBy: { createdAt: "desc" }
     });
 
-    // 1. Wipe or deactivate old semester
-    if (activeSemester) {
-      if (data.wipeOldData !== false) {
-        await this.wipeSemesterRelations(activeSemester.id, userId);
+    // 1. Wipe or deactivate old semester and create new semester atomically
+    const newSemester = await prisma.$transaction(
+      async (tx) => {
+        if (activeSemester) {
+          if (data.wipeOldData !== false) {
+            await this.wipeSemesterRelations(activeSemester.id, userId, tx);
 
-        // Delete old semester after leaf-to-root cleanup
-        await prisma.semester.delete({
-          where: { id: activeSemester.id }
+            // Delete old semester after leaf-to-root cleanup
+            await tx.semester.delete({
+              where: { id: activeSemester.id },
+            });
+          } else {
+            await tx.semester.update({
+              where: { id: activeSemester.id },
+              data: { isActive: false },
+            });
+          }
+        }
+
+        // Ensure any remaining active semesters for user are deactivated
+        await tx.semester.updateMany({
+          where: { userId, isActive: true },
+          data: { isActive: false },
         });
-      } else {
-        await prisma.semester.update({
-          where: { id: activeSemester.id },
-          data: { isActive: false }
+
+        // 2. Create the new semester
+        return tx.semester.create({
+          data: {
+            userId,
+            name: data.nextName,
+            startDate: new Date(data.startDate),
+            endDate: new Date(data.endDate),
+            isActive: true,
+          },
         });
-      }
-    }
-
-    // Ensure any remaining active semesters for user are deactivated
-    await prisma.semester.updateMany({
-      where: { userId, isActive: true },
-      data: { isActive: false }
-    });
-
-    // 2. Create the new semester
-    const newSemester = await prisma.semester.create({
-      data: {
-        userId,
-        name: data.nextName,
-        startDate: new Date(data.startDate),
-        endDate: new Date(data.endDate),
-        isActive: true
-      }
-    });
+      },
+      { timeout: 15000 }
+    );
 
     // 3. Auto-sync calendar and holidays asynchronously / non-blocking so the transition completes sub-second
     if (data.autoSyncCalendar !== false || data.autoSyncHolidays !== false) {

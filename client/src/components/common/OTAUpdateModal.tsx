@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, API_BASE_URL } from "../../lib/api";
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { Capacitor } from '@capacitor/core';
@@ -135,13 +136,13 @@ export const OTAUpdateModal: React.FC<Props> = ({ localVersion }) => {
     }
   };
 
-  if (!isOpen || !remoteData) return null;
+  if (!isOpen || !remoteData || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto bg-black/60 dark:bg-black/95 backdrop-blur-md transition-opacity duration-300 opacity-100 p-0 sm:p-6">
-      <div className="w-full min-h-screen sm:min-h-0 sm:h-auto sm:max-w-md bg-background sm:rounded-[2.5rem] flex flex-col shadow-2xl transition-transform duration-300 transform translate-y-0 scale-100 my-auto">
+  return createPortal(
+    <div className="fixed inset-0 z-[10050] flex items-center justify-center bg-black/60 dark:bg-black/95 backdrop-blur-md transition-opacity duration-300 opacity-100 px-3 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
+      <div className="w-full max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-w-md bg-background rounded-3xl sm:rounded-[2.5rem] flex flex-col shadow-2xl overflow-hidden border border-border transition-transform duration-300 transform translate-y-0 scale-100">
         {/* Header matching Nothing OS */}
-        <div className="pt-12 pb-6 px-8 shrink-0">
+        <div className="pt-8 pb-5 px-6 sm:px-8 shrink-0">
           <div className="w-6 h-10 border-2 border-border rounded-md mb-6 flex flex-col items-center justify-end p-1">
             <div className="w-3 h-3 bg-blue-500 rounded-sm"></div>
           </div>
@@ -157,7 +158,7 @@ export const OTAUpdateModal: React.FC<Props> = ({ localVersion }) => {
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-8 pb-8 space-y-8 scrollbar-hide">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 sm:px-8 pb-6 space-y-6 scrollbar-hide">
           {remoteData.sections.map((section: any, idx: number) => (
             <div key={idx} className="space-y-4">
               <h3 className="text-[0.9rem] font-bold text-foreground tracking-wide">
@@ -220,6 +221,7 @@ export const OTAUpdateModal: React.FC<Props> = ({ localVersion }) => {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

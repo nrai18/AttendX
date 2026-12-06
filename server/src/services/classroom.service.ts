@@ -1,6 +1,7 @@
 import { prisma } from "../lib/prisma";
 import { PushNotificationService } from "./push_notification.service";
 import { ClassroomPollService } from "./classroom_poll.service";
+import { CacheService } from "./cache.service";
 
 export class ClassroomService {
   /**
@@ -36,7 +37,7 @@ export class ClassroomService {
     }
 
     // Create classroom and the initial admin member in a transaction
-    return prisma.$transaction(async (tx) => {
+    const created = await prisma.$transaction(async (tx) => {
       const classroom = await tx.classroom.create({
         data: {
           ...data,
@@ -55,6 +56,8 @@ export class ClassroomService {
 
       return classroom;
     });
+    CacheService.del(userId, "onboarding:status").catch(() => {});
+    return created;
   }
 
   /**
@@ -82,7 +85,7 @@ export class ClassroomService {
       throw new Error("You are already a member of this classroom");
     }
 
-    return prisma.classroomMember.create({
+    const membership = await prisma.classroomMember.create({
       data: {
         classroomId: classroom.id,
         userId,
@@ -92,6 +95,8 @@ export class ClassroomService {
         classroom: true,
       }
     });
+    CacheService.del(userId, "onboarding:status").catch(() => {});
+    return membership;
   }
 
   /**
@@ -188,10 +193,16 @@ export class ClassroomService {
       throw new Error("Access denied: Not a member of this classroom");
     }
 
+    const deniedList = member.classroom.deniedPosterIds || [];
+    if (deniedList.includes(`removed:${userId}`)) {
+      const err = new Error("You have been removed from this classroom");
+      (err as any).status = 403;
+      throw err;
+    }
+
     const isCrOrAdmin = member.role === "admin" || member.classroom.createdById === userId;
     const perm = member.classroom.broadcastPermission || "admins";
     const allowedList = member.classroom.allowedPosterIds || [];
-    const deniedList = member.classroom.deniedPosterIds || [];
 
     let canPost = false;
     if (isCrOrAdmin) {
@@ -244,16 +255,26 @@ export class ClassroomService {
     const startOfToday = new Date(
       Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 5.5 * 3600 * 1000
     );
+    const removedIds = deniedList
+      .filter((id) => typeof id === "string" && id.startsWith("removed:"))
+      .map((id) => id.slice("removed:".length));
+
     const [assignments, totalMembers] = await Promise.all([
       prisma.assignment.findMany({
         where: {
           classroomId,
+          isShared: true,
           deadline: { gte: startOfToday },
         },
         orderBy: { deadline: 'asc' },
         take: 20,
       }),
-      prisma.classroomMember.count({ where: { classroomId } }),
+      prisma.classroomMember.count({
+        where: {
+          classroomId,
+          ...(removedIds.length > 0 ? { userId: { notIn: removedIds } } : {}),
+        },
+      }),
     ]);
 
     const polls = await ClassroomPollService.listPollsForClassroom(
@@ -407,8 +428,16 @@ export class ClassroomService {
 
     // Restrict allowedPosterIds / deniedPosterIds strictly to enrolled classroom members
     // to prevent persisting arbitrary user IDs or spamming push notifications to non-members.
+    const removedMemberIdSet = new Set(
+      (existingClassroom.deniedPosterIds || [])
+        .filter((id) => typeof id === "string" && id.startsWith("removed:"))
+        .map((id) => id.slice("removed:".length))
+    );
     const enrolledMembers = await prisma.classroomMember.findMany({
-      where: { classroomId },
+      where: {
+        classroomId,
+        ...(removedMemberIdSet.size > 0 ? { userId: { notIn: Array.from(removedMemberIdSet) } } : {}),
+      },
       select: { userId: true, role: true },
     });
     const enrolledMemberIds = new Set(enrolledMembers.map((m) => m.userId));
@@ -423,12 +452,16 @@ export class ClassroomService {
         )
       )
     );
+    const preservedRemovedMarkers = (existingClassroom.deniedPosterIds || []).filter(
+      (id) => typeof id === "string" && id.startsWith("removed:"),
+    );
     const sanitizedDenied = Array.from(
-      new Set(
-        (Array.isArray(data.deniedPosterIds) ? data.deniedPosterIds : []).filter(
+      new Set([
+        ...preservedRemovedMarkers,
+        ...(Array.isArray(data.deniedPosterIds) ? data.deniedPosterIds : []).filter(
           (id): id is string => typeof id === "string" && enrolledMemberIds.has(id)
-        )
-      )
+        ),
+      ])
     );
 
     const updated = await prisma.classroom.update({
@@ -578,10 +611,16 @@ export class ClassroomService {
       throw err;
     }
 
+    const deniedList = member.classroom.deniedPosterIds || [];
+    if (deniedList.includes(`removed:${userId}`)) {
+      const err = new Error("You have been removed from this classroom");
+      (err as any).status = 403;
+      throw err;
+    }
+
     const isCrOrAdmin = member.role === "admin" || member.classroom.createdById === userId;
     const perm = member.classroom.broadcastPermission || "admins";
     const allowedList = member.classroom.allowedPosterIds || [];
-    const deniedList = member.classroom.deniedPosterIds || [];
 
     let canPost = false;
     if (isCrOrAdmin) {
@@ -603,6 +642,27 @@ export class ClassroomService {
     }
 
     const isHigh = data.importance === "high";
+    const MAX_DATA_URI_LENGTH = 6 * 1024 * 1024;
+    const validatedAttachments: string[] = [];
+    if (Array.isArray(data.attachmentUrls)) {
+      for (const rawAtt of data.attachmentUrls.slice(0, 6)) {
+        if (typeof rawAtt !== "string") continue;
+        const trimmed = rawAtt.trim();
+        if (!trimmed) continue;
+        if (/^https:\/\/\S{1,2040}$/i.test(trimmed)) {
+          validatedAttachments.push(trimmed);
+        } else if (
+          trimmed.length <= MAX_DATA_URI_LENGTH &&
+          /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+        ) {
+          validatedAttachments.push(trimmed);
+        } else {
+          const err = new Error("Unsupported or oversized attachment. Only HTTPS links and PDF/PNG/JPEG/WEBP files (under 4MB) are allowed.");
+          (err as any).status = 400;
+          throw err;
+        }
+      }
+    }
 
     const announcement = await prisma.announcement.create({
       data: {
@@ -612,7 +672,7 @@ export class ClassroomService {
         category: "academic",
         isPinned: isHigh,
         createdById: userId,
-        attachmentUrls: Array.isArray(data.attachmentUrls) ? data.attachmentUrls : [],
+        attachmentUrls: validatedAttachments,
       },
       include: {
         createdBy: {
@@ -828,6 +888,43 @@ export class ClassroomService {
    * Leaves or removes a classroom from the user's dashboard (peers cleanup).
    */
   static async leaveClassroom(userId: string, classroomId: string) {
+    const classroom = await prisma.classroom.findUnique({
+      where: { id: classroomId },
+      select: { id: true, deletedAt: true, deniedPosterIds: true, createdById: true },
+    });
+
+    if (classroom && !classroom.deletedAt) {
+      const removedIds = (classroom.deniedPosterIds || [])
+        .filter((x) => typeof x === "string" && x.startsWith("removed:"))
+        .map((x) => x.slice("removed:".length));
+      const activeMembers = await prisma.classroomMember.findMany({
+        where: {
+          classroomId,
+          ...(removedIds.length > 0 ? { userId: { notIn: removedIds } } : {}),
+        },
+        select: { userId: true, role: true },
+      });
+      const currentMember = activeMembers.find((m) => m.userId === userId);
+      const otherMembersExist = activeMembers.some((m) => m.userId !== userId);
+      if (otherMembersExist) {
+        if (classroom.createdById === userId) {
+          const err = new Error("As the classroom creator, disband/delete the classroom instead of leaving while peers are still enrolled.");
+          (err as any).status = 400;
+          throw err;
+        }
+        if (currentMember?.role === "admin") {
+          const otherAdminExists = activeMembers.some(
+            (m) => m.userId !== userId && (m.role === "admin" || m.userId === classroom.createdById)
+          );
+          if (!otherAdminExists) {
+            const err = new Error("You are the last admin. Appoint another CR/admin before leaving.");
+            (err as any).status = 400;
+            throw err;
+          }
+        }
+      }
+    }
+
     await prisma.classroomMember.deleteMany({
       where: {
         classroomId,
@@ -836,10 +933,6 @@ export class ClassroomService {
     });
 
     // Clear any removed:<userId> marker so user can re-join cleanly later if invited
-    const classroom = await prisma.classroom.findUnique({
-      where: { id: classroomId },
-      select: { deletedAt: true, deniedPosterIds: true },
-    });
     const marker = `removed:${userId}`;
     if (classroom?.deniedPosterIds?.includes(marker)) {
       await prisma.classroom

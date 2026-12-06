@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, CalendarRange, CheckCircle2, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { SaveToggle } from "../../components/ui/save-toggle";
@@ -184,8 +185,9 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
     return new Date(dateStr).toLocaleDateString("en-US", { day: "numeric", month: "short" });
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+  if (!isOpen || !eventsPayload || typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
       {/* Backdrop */}
       <div 
         className="absolute inset-0 bg-black/80 backdrop-blur-sm"
@@ -193,7 +195,7 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
       />
       
       {/* Modal Content */}
-      <div className="relative w-full max-w-xl bg-card border border-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+      <div className="relative w-full max-w-xl bg-card text-foreground border border-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]">
         
         <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
         
@@ -225,8 +227,8 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
                      onClick={() => setSelectedGroupIndex(i)}
                      className={`flex-1 min-w-[90px] py-2 px-3 text-xs sm:text-sm font-medium rounded-xl border transition-all cursor-pointer ${
                        selectedGroupIndex === i 
-                         ? 'bg-indigo-500 text-white border-indigo-500 shadow-sm' 
-                         : 'bg-black/20 border-white/10 text-white hover:bg-white/5 hover:border-white/20'
+                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm preserve-dark' 
+                         : 'bg-muted/50 border-border text-foreground hover:bg-muted'
                      }`}
                    >
                      {g.targetSemester}
@@ -244,8 +246,8 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
                      onClick={() => setSelectedSemester(s.id)}
                      className={`flex-1 min-w-[90px] py-2 px-3 text-xs sm:text-sm font-medium rounded-xl border transition-all cursor-pointer ${
                        selectedSemester === s.id 
-                         ? 'bg-indigo-500 text-white border-indigo-500 shadow-sm' 
-                         : 'bg-black/20 border-white/10 text-white hover:bg-white/5 hover:border-white/20'
+                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm preserve-dark' 
+                         : 'bg-muted/50 border-border text-foreground hover:bg-muted'
                      }`}
                    >
                      {s.name}
@@ -256,14 +258,14 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
           </div>
         </div>
         
-        <div className="p-4 sm:p-6 md:p-8 pt-0 overflow-y-auto">
+        <div className="p-4 sm:p-6 md:p-8 pt-0 flex-1 min-h-0 overflow-y-auto">
           <div className="flex justify-between items-center mb-3 sm:mb-4 pr-1">
-            <span className="text-xs sm:text-sm font-medium text-white/70">
+            <span className="text-xs sm:text-sm font-medium text-muted-foreground">
               {selectedEvents.size} of {currentEvents.length} events selected
             </span>
             <button 
               onClick={toggleAll}
-              className="text-xs sm:text-sm font-medium text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer"
+              className="text-xs sm:text-sm font-medium text-primary hover:opacity-80 transition-colors cursor-pointer"
             >
               {selectedEvents.size === currentEvents.length ? "Deselect All" : "Select All"}
             </button>
@@ -276,16 +278,16 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
                 key={idx} 
                 onClick={() => toggleEvent(idx)}
                 className={`flex items-center gap-3 sm:gap-4 p-3 sm:p-4 rounded-xl border transition-all cursor-pointer ${
-                  selectedEvents.has(idx) ? 'border-indigo-500/50 bg-indigo-500/5' : 'border-white/5 bg-white/[0.02] opacity-50'
+                  selectedEvents.has(idx) ? 'border-indigo-500/50 bg-indigo-500/10' : 'border-border/60 bg-muted/20 opacity-60'
                 } ${isHoliday ? '!opacity-100 cursor-default' : ''}`}
               >
                 <div className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
-                  selectedEvents.has(idx) ? 'bg-indigo-500 border-indigo-500 text-white' : 'border-white/20'
-                } ${isHoliday ? 'bg-indigo-600/50 border-indigo-600/50 cursor-not-allowed' : ''}`}>
+                  selectedEvents.has(idx) ? 'bg-indigo-600 border-indigo-600 text-white preserve-dark' : 'border-border'
+                } ${isHoliday ? 'bg-indigo-600/70 border-indigo-600/70 cursor-not-allowed' : ''}`}>
                   {selectedEvents.has(idx) && <CheckCircle2 className="w-3.5 h-3.5" />}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <h4 className="text-xs sm:text-sm font-bold text-white mb-0.5 truncate">{evt.title}</h4>
+                  <h4 className="text-xs sm:text-sm font-bold text-foreground mb-0.5 truncate">{evt.title}</h4>
                   <p className="text-[11px] sm:text-xs text-muted-foreground truncate">
                     {formatDate(evt.startDate)}
                     {evt.endDate !== evt.startDate && ` - ${formatDate(evt.endDate)}`}
@@ -300,11 +302,11 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 sm:p-6 border-t border-white/5 bg-black/20 flex items-center justify-end gap-2.5 sm:gap-3 flex-shrink-0">
+        <div className="p-4 sm:p-6 border-t border-border bg-muted/40 flex items-center justify-end gap-2.5 sm:gap-3 flex-shrink-0">
           <button 
             onClick={onClose}
             disabled={isSaving}
-            className="flex-1 sm:flex-none px-4 sm:px-6 py-2.5 rounded-xl font-medium text-xs sm:text-sm text-white hover:bg-white/10 transition-colors cursor-pointer text-center"
+            className="flex-1 sm:flex-none px-4 sm:px-6 py-2.5 rounded-xl font-medium text-xs sm:text-sm text-foreground hover:bg-muted transition-colors cursor-pointer text-center"
           >
             Cancel
           </button>
@@ -316,6 +318,7 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

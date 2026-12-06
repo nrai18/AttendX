@@ -8,13 +8,24 @@ export class TransferService {
       dateRange?.startDate &&
       dateRange?.endDate
     );
+    const toIstDateKey = (dt: Date | string): string => {
+      const d = dt instanceof Date ? dt : new Date(dt);
+      const ist = new Date(d.getTime() + 5.5 * 3600 * 1000);
+      return ist.toISOString().slice(0, 10);
+    };
+
+    const startKey = hasDateFilter ? String(dateRange!.startDate).trim().slice(0, 10) : null;
+    const endKey = hasDateFilter ? String(dateRange!.endDate).trim().slice(0, 10) : null;
     const parseBoundaryDate = (raw: string, endOfDay: boolean): Date | null => {
       const trimmed = String(raw || "").trim();
       if (!trimmed) return null;
       const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
-      const d = isDateOnly
-        ? new Date(`${trimmed}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`)
-        : new Date(trimmed);
+      if (isDateOnly) {
+        // Widen slightly around IST/UTC boundaries before post-filtering by date key
+        const base = new Date(`${trimmed}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`);
+        return new Date(base.getTime() + (endOfDay ? 6 * 3600 * 1000 : -6 * 3600 * 1000));
+      }
+      const d = new Date(trimmed);
       return isNaN(d.getTime()) ? null : d;
     };
 
@@ -43,7 +54,12 @@ export class TransferService {
       prisma.event.findMany({
         where: {
           userId,
-          ...(dateFilter ? { date: dateFilter } : {}),
+          ...(startBoundary && endBoundary
+            ? {
+                date: { lte: endBoundary },
+                OR: [{ endDate: { gte: startBoundary } }, { endDate: null, date: { gte: startBoundary } }],
+              }
+            : {}),
         },
       }),
       contextType === "FULL_EXPORT" || contextType === "SCHEDULE_STATUS"
@@ -70,9 +86,31 @@ export class TransferService {
     }
 
     const subjectMapById = new Map(semesterData.subjects.map((s) => [s.id, s]));
-    const events = allEvents.filter((e) => !e.semesterId || e.semesterId === semesterData.id);
-    const logs = rawLogs.filter((l) => subjectMapById.has(l.subjectId));
-    const overrides = Array.isArray((semesterData as any).overrides) ? (semesterData as any).overrides : [];
+    const events = allEvents.filter((e) => {
+      if (e.semesterId && e.semesterId !== semesterData.id) return false;
+      if (startKey && endKey) {
+        const eStart = toIstDateKey(e.date);
+        const eEnd = toIstDateKey(e.endDate || e.date);
+        return eStart <= endKey && eEnd >= startKey;
+      }
+      return true;
+    });
+    const logs = rawLogs.filter((l) => {
+      if (!subjectMapById.has(l.subjectId)) return false;
+      if (startKey && endKey) {
+        const k = toIstDateKey(l.date);
+        return k >= startKey && k <= endKey;
+      }
+      return true;
+    });
+    const rawOverrides = Array.isArray((semesterData as any).overrides) ? (semesterData as any).overrides : [];
+    const overrides =
+      startKey && endKey
+        ? rawOverrides.filter((ov: any) => {
+            const k = toIstDateKey(ov.date);
+            return k >= startKey && k <= endKey;
+          })
+        : rawOverrides;
 
     const payload: any = {
       semester: {
@@ -126,7 +164,13 @@ export class TransferService {
     };
 
     if (contextType === "FULL_EXPORT") {
-      payload.academicCalendar = events;
+      payload.academicCalendar = events.map((e: any) => ({
+        title: e.title,
+        eventType: e.eventType,
+        date: e.date,
+        endDate: e.endDate ?? null,
+        isHolidayList: e.isHolidayList,
+      }));
       payload.lectureLogs = logs.map((log: any) => {
         const sub = subjectMapById.get(log.subjectId);
         const entry: any = {

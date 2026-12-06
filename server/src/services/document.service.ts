@@ -3,6 +3,7 @@ import { CacheService } from './cache.service';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { detectValidatedDocument, isZipMagicBuffer, resolveSafeUploadPath } from '../utils/fileValidation';
 
 export class DocumentService {
   static async storeDocument(
@@ -12,7 +13,7 @@ export class DocumentService {
     mimeType: string,
     type: string
   ) {
-    const ext = path.extname(originalName) || '';
+    const validated = type === 'BACKUP' && isZipMagicBuffer(buffer) ? { ext: '.zip', mimeType: 'application/zip' as const } : detectValidatedDocument(buffer); if (!validated) { throw new Error('Invalid or unsupported document format.'); } const ext = validated.ext; const resolvedMime = validated.mimeType;
     const fileName = `${crypto.randomUUID()}${ext}`;
     const uploadDir = path.join(process.cwd(), 'uploads');
     
@@ -31,7 +32,7 @@ export class DocumentService {
         name: originalName,
         type,
         fileUrl,
-        mimeType,
+        mimeType: resolvedMime,
         size: buffer.length,
         fileData: new Uint8Array(buffer)
       }
@@ -47,8 +48,9 @@ export class DocumentService {
       const toDelete = allDocs.slice(5);
       for (const oldDoc of toDelete) {
         try {
-          const oldFilePath = path.join(process.cwd(), oldDoc.fileUrl);
-          await fs.unlink(oldFilePath);
+          const oldFilePath = resolveSafeUploadPath(oldDoc.fileUrl);
+          if (oldFilePath) await fs.unlink(oldFilePath);
+          // duplicate unsafe unlink removed
         } catch (e) {
           console.error("Failed to delete old document file:", e);
         }

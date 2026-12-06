@@ -21,6 +21,8 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
   const [mounted, setMounted] = useState(false);
   const completedRef = React.useRef(false);
 
+  const autoCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -35,12 +37,24 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
           if (hasClasses) {
             setShowPrompt(true);
           } else {
-            setTimeout(onClose, 2000);
+            autoCloseTimerRef.current = setTimeout(onClose, 2000);
           }
         }, 2000);
-        return () => clearTimeout(timer);
+        return () => {
+          clearTimeout(timer);
+          if (autoCloseTimerRef.current) {
+            clearTimeout(autoCloseTimerRef.current);
+            autoCloseTimerRef.current = null;
+          }
+        };
       }
     }
+    return () => {
+      if (autoCloseTimerRef.current) {
+        clearTimeout(autoCloseTimerRef.current);
+        autoCloseTimerRef.current = null;
+      }
+    };
   }, [isOpen, holidayAssetSrc, hasClasses, onClose]);
 
   const handleAnimationComplete = () => {
@@ -49,7 +63,7 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
     if (hasClasses) {
       setShowPrompt(true);
     } else {
-      setTimeout(onClose, 2000);
+      autoCloseTimerRef.current = setTimeout(onClose, 2000);
     }
   };
 

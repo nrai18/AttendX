@@ -1,6 +1,7 @@
 import { useCacheStore } from "../../stores/cacheStore";
 import { useOfflineStore } from "../../stores/offlineStore";
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -675,12 +676,17 @@ export const SubjectDetailPage = () => {
     fetchLogsData();
 
     const handleUpdate = (e: any) => {
-      if (e?.detail?.source === "subject-detail-page") return;
+      if (e?.detail?.source === "subject-detail-page" || isEditModeRef.current) return;
       fetchLogsData();
     };
     window.addEventListener("attendance-updated", handleUpdate);
     return () => window.removeEventListener("attendance-updated", handleUpdate);
   }, [id]);
+
+  const isEditModeRef = useRef(false);
+  useEffect(() => {
+    isEditModeRef.current = isEditMode;
+  }, [isEditMode]);
 
     const getLogItemKey = (item: AttendanceLogItem) => {
     return item.id || `${item.subjectId}_${item.date}_${item.timetableSlotId || item.overrideId || "slot"}`;
@@ -786,10 +792,38 @@ export const SubjectDetailPage = () => {
     const isOffStatus = (st: string) => ["off", "cancelled"].includes(st);
 
     const failedOnlineEdits: string[] = [];
+    const stagedEntries = Array.from(pendingEditsRef.current.entries());
+
+    for (const [, { item, newStatus }] of stagedEntries) {
+      try {
+        await api.post("/attendance/mark", {
+          subjectId: item.subjectId,
+          date: item.date,
+          status: newStatus,
+          timetableSlotId: item.timetableSlotId,
+          overrideId: item.overrideId,
+          attendanceId: item.id || (item as any).attendanceId,
+          remarks: item.remarks || undefined,
+        });
+      } catch (err: any) {
+        console.error("Server rejected attendance edit:", err);
+        failedOnlineEdits.push(item.subjectName || item.date);
+      }
+    }
+
+    if (failedOnlineEdits.length > 0) {
+      toast.error(`Some edits were rejected by server (${failedOnlineEdits.slice(0, 2).join(", ")})`);
+      pendingEditsRef.current.clear();
+      initialLogsSnapshotRef.current = null;
+      setIsEditMode(false);
+      fetchLogsData(true);
+      return;
+    }
+
     for (const [
       itemKey,
       { item, newStatus },
-    ] of pendingEditsRef.current.entries()) {
+    ] of stagedEntries) {
       // Optimistically update subject stats delta
       const subIndex = updatedSubjects.findIndex(
         (s: any) => s.id === item.subjectId || s.subjectId === item.subjectId,
@@ -954,31 +988,6 @@ export const SubjectDetailPage = () => {
           },
         });
       }
-
-      // Send or queue mutation (api interceptor handles offline queueing without rejecting)
-      try {
-        await api.post("/attendance/mark", {
-          subjectId: item.subjectId,
-          date: item.date,
-          status: newStatus,
-          timetableSlotId: item.timetableSlotId,
-          overrideId: item.overrideId,
-          attendanceId: item.id || (item as any).attendanceId,
-          remarks: item.remarks || undefined,
-        });
-      } catch (err: any) {
-        console.error("Server rejected attendance edit:", err);
-        failedOnlineEdits.push(item.subjectName || item.date);
-      }
-    }
-
-    if (failedOnlineEdits.length > 0) {
-      toast.error(`Some edits were rejected by server (${failedOnlineEdits.slice(0, 2).join(", ")})`);
-      pendingEditsRef.current.clear();
-      initialLogsSnapshotRef.current = null;
-      setIsEditMode(false);
-      fetchLogsData(true);
-      return;
     }
 
     // 2. Compute overall totals across all subjects
@@ -1133,28 +1142,58 @@ export const SubjectDetailPage = () => {
       );
       setLogs(updatedWithRemark);
 
-      // Re-sync subject logs cache across subject-specific, 'all', and 'overall' keys
+      // Re-sync subject logs cache without blanking unpopulated 'all'/'overall' keys
       const currentCache = useCacheStore.getState().subject_logs || {};
-      const existingEntry = currentCache[querySubject] || {};
-      const allLogsEntry = currentCache["all"] || {};
-      const overallLogsEntry = currentCache["overall"] || {};
-      const updatedAllLogs = (allLogsEntry.logs || []).map((l: any) =>
-        getLogItemKey(l) === itemKey
-          ? { ...l, status: statusToSave, remarks: finalRemark, ...(savedAttendanceId ? { id: savedAttendanceId } : {}) }
-          : l,
-      );
-      const updatedOverallLogs = (overallLogsEntry.logs || []).map((l: any) =>
-        getLogItemKey(l) === itemKey
-          ? { ...l, status: statusToSave, remarks: finalRemark, ...(savedAttendanceId ? { id: savedAttendanceId } : {}) }
-          : l,
-      );
+      const nextCache: Record<string, any> = { ...currentCache };
+      if (currentCache[querySubject]?.logs) {
+        nextCache[querySubject] = { ...currentCache[querySubject], logs: updatedWithRemark };
+      }
+      for (const aggKey of ["all", "overall"] as const) {
+        const entry = currentCache[aggKey];
+        if (entry && Array.isArray(entry.logs)) {
+          nextCache[aggKey] = {
+            ...entry,
+            logs: entry.logs.map((l: any) =>
+              getLogItemKey(l) === itemKey
+                ? { ...l, status: statusToSave, remarks: finalRemark, ...(savedAttendanceId ? { id: savedAttendanceId } : {}) }
+                : l,
+            ),
+          };
+        }
+      }
 
-      useCacheStore.getState().setCache("subject_logs", {
-        ...currentCache,
-        [querySubject]: { ...existingEntry, logs: updatedWithRemark },
-        all: { ...allLogsEntry, logs: updatedAllLogs },
-        overall: { ...overallLogsEntry, logs: updatedOverallLogs },
-      });
+      useCacheStore.getState().setCache("subject_logs", nextCache);
+
+      // If remark saving implicitly converted not_marked -> present, update stats immediately
+      if ((!item.status || item.status === "not_marked") && statusToSave === "present") {
+        const subToUpdate = headerStats;
+        if (subToUpdate && (isOverall || subToUpdate.id === item.subjectId)) {
+          const nextAtt = (subToUpdate.attended || 0) + 1;
+          const nextTot = (subToUpdate.total || 0) + 1;
+          const nextPct = nextTot > 0 ? Number(((nextAtt / nextTot) * 100).toFixed(1)) : 0;
+          const effTgt = Number(subToUpdate.target ?? (useAuthStore.getState().user?.targetAttendance ?? 75));
+          const cm = effTgt > 0 && nextPct >= effTgt ? Math.floor((100 * nextAtt - effTgt * nextTot) / effTgt) : 0;
+          const na = effTgt < 100 && nextPct < effTgt ? Math.ceil((effTgt * nextTot - 100 * nextAtt) / (100 - effTgt)) : 0;
+          setHeaderStats({ ...subToUpdate, attended: nextAtt, total: nextTot, percentage: nextPct, canMiss: cm, needAttend: na });
+        }
+        useAttendanceStore.setState((st) => {
+          const updatedSubs = (st.subjects || []).map((s: any) => {
+            if (s.id !== item.subjectId && s.subjectId !== item.subjectId) return s;
+            const nAtt = (Number(s.attended) || 0) + 1;
+            const nTot = (Number(s.total) || 0) + 1;
+            const nPct = nTot > 0 ? Number(((nAtt / nTot) * 100).toFixed(1)) : 0;
+            return { ...s, attended: nAtt, total: nTot, percentage: nPct };
+          });
+          const totAtt = updatedSubs.reduce((sum: number, s: any) => sum + (Number(s.attended) || 0), 0);
+          const totCls = updatedSubs.reduce((sum: number, s: any) => sum + (Number(s.total) || 0), 0);
+          return {
+            subjects: updatedSubs,
+            totalAttended: totAtt,
+            totalClasses: totCls,
+            overallPercentage: totCls > 0 ? (totAtt / totCls) * 100 : 0,
+          };
+        });
+      }
 
       // Synchronize TodayPage and Calendar caches so remark appears everywhere immediately
       const todayCache = useCacheStore.getState().today || {};
@@ -1245,27 +1284,30 @@ export const SubjectDetailPage = () => {
         prev.map((l) => (getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l))
       );
 
-      // Re-sync subject logs cache across subject-specific, 'all', and 'overall' keys
+      // Re-sync subject logs cache without blanking unpopulated 'all'/'overall' keys
       const currentCache = useCacheStore.getState().subject_logs || {};
-      const existingEntry = currentCache[querySubject] || {};
-      const allLogsEntry = currentCache["all"] || {};
-      const overallLogsEntry = currentCache["overall"] || {};
-      const updatedQueryLogs = (existingEntry.logs || []).map((l: any) =>
-        getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l
-      );
-      const updatedAllLogs = (allLogsEntry.logs || []).map((l: any) =>
-        getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l
-      );
-      const updatedOverallLogs = (overallLogsEntry.logs || []).map((l: any) =>
-        getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l
-      );
+      const nextCache: Record<string, any> = { ...currentCache };
+      if (currentCache[querySubject]?.logs) {
+        nextCache[querySubject] = {
+          ...currentCache[querySubject],
+          logs: currentCache[querySubject].logs.map((l: any) =>
+            getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l
+          ),
+        };
+      }
+      for (const aggKey of ["all", "overall"] as const) {
+        const entry = currentCache[aggKey];
+        if (entry && Array.isArray(entry.logs)) {
+          nextCache[aggKey] = {
+            ...entry,
+            logs: entry.logs.map((l: any) =>
+              getLogItemKey(l) === itemKey ? { ...l, remarks: null } : l
+            ),
+          };
+        }
+      }
 
-      useCacheStore.getState().setCache("subject_logs", {
-        ...currentCache,
-        [querySubject]: { ...existingEntry, logs: updatedQueryLogs },
-        all: { ...allLogsEntry, logs: updatedAllLogs },
-        overall: { ...overallLogsEntry, logs: updatedOverallLogs },
-      });
+      useCacheStore.getState().setCache("subject_logs", nextCache);
 
       // Synchronize TodayPage and Calendar caches surgically instead of nuking them
       const todayCache = useCacheStore.getState().today || {};
@@ -1334,15 +1376,15 @@ export const SubjectDetailPage = () => {
       if (selectedStatusFilter === "off" && log.status !== "off" && log.status !== "cancelled") return false;
       if (selectedStatusFilter === "not_marked" && log.status !== "not_marked") return false;
     }
-    // Date filter
-    if (selectedDateFilter === "7days") {
-      const now = Date.now();
-      const diffDays = (now - log.timestamp) / (1000 * 60 * 60 * 24);
-      if (diffDays > 7) return false;
-    } else if (selectedDateFilter === "30days") {
-      const now = Date.now();
-      const diffDays = (now - log.timestamp) / (1000 * 60 * 60 * 24);
-      if (diffDays > 30) return false;
+    // Date filter (calendar-day cutoff so timezone/hour differences never drop boundary days)
+    if (selectedDateFilter === "7days" || selectedDateFilter === "30days") {
+      const lookback = selectedDateFilter === "7days" ? 6 : 29;
+      const cutoffDate = new Date();
+      cutoffDate.setDate(cutoffDate.getDate() - lookback);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const cutoffStr = `${cutoffDate.getFullYear()}-${pad(cutoffDate.getMonth() + 1)}-${pad(cutoffDate.getDate())}`;
+      const logDateStr = String(log.date || "").slice(0, 10);
+      if (logDateStr < cutoffStr) return false;
     }
 
     return true;
@@ -1376,7 +1418,6 @@ export const SubjectDetailPage = () => {
   const resolveLogStartTime = (log: AttendanceLogItem): string => {
     if (log.startTime && log.startTime !== "00:00") return log.startTime;
     if ((log as any).time && (log as any).time !== "00:00") {
-      log.startTime = (log as any).time;
       return (log as any).time;
     }
     try {
@@ -1401,7 +1442,6 @@ export const SubjectDetailPage = () => {
             String(a.subject?.name || a.subjectName || "").trim().toLowerCase() === normName
         );
       if (matchAgenda?.startTime && matchAgenda.startTime !== "00:00") {
-        log.startTime = matchAgenda.startTime;
         return matchAgenda.startTime;
       }
 
@@ -2225,9 +2265,9 @@ export const SubjectDetailPage = () => {
         </div>
 
         {/* Contextual Remark Modal */}
-        {selectedRemarkLog && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-card border border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+        {selectedRemarkLog && typeof document !== "undefined" && createPortal(
+          <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+            <div className="bg-card border border-border/80 rounded-3xl p-4 sm:p-6 w-full max-w-md shadow-2xl space-y-4 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto">
               <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
                 <MessageSquare className="w-5 h-5 text-primary shrink-0" />
                 <span>Class Remark & Reason</span>
@@ -2309,7 +2349,8 @@ export const SubjectDetailPage = () => {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </div>

@@ -301,7 +301,7 @@ export class AuthService {
           const cutoffDate = new Date();
           cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
           await prisma.refreshToken.deleteMany({
-            where: { userId: user.id, lastActive: { lt: cutoffDate } }
+            where: { userId: user.id, lastActive: { lt: cutoffDate }, id: { not: sessionId } }
           });
         }
 
@@ -330,7 +330,22 @@ export class AuthService {
   static async logout(refreshToken: string) {
     if (!refreshToken) return;
     const hashedRefresh = await this.hashToken(refreshToken);
-    await prisma.refreshToken.deleteMany({ where: { token: hashedRefresh } });
+    const existing = await prisma.refreshToken.findMany({
+      where: { token: hashedRefresh },
+      select: { id: true, userId: true },
+    });
+    if (existing.length > 0) {
+      await prisma.refreshToken.deleteMany({ where: { token: hashedRefresh } });
+      const { invalidateSessionCache } = require("../middleware/authenticate");
+      const userIds = new Set<string>();
+      for (const row of existing) {
+        invalidateSessionCache(row.id);
+        userIds.add(row.userId);
+      }
+      await Promise.all(
+        Array.from(userIds).map((uid) => CacheService.del(uid, "user:sessions").catch(() => {}))
+      );
+    }
   }
   private static otpAttempts = new Map<string, { count: number; expiresAt: number }>();
 
@@ -490,7 +505,9 @@ export class AuthService {
     const cleanOtp = String(otp || "").trim();
     if (!cleanOtp) throw new Error("OTP is required");
     if (!token) throw new Error("Invalid token");
-    if (!newPassword || newPassword.length < 6) throw new Error("Password must be at least 6 characters");
+    if (typeof newPassword !== "string" || newPassword.length < 6) {
+      throw new Error("Password must be at least 6 characters");
+    }
     
     const resetSecret = this.getResetSigningSecret();
     let outer: { purpose?: string; p?: string };

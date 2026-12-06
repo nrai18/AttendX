@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
@@ -6,6 +6,7 @@ import { User as UserIcon, Gift, X, Sparkles, Check, Lock, Eye, EyeOff } from "l
 import { api } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
+import { useOverlayQueueStore } from "../../stores/overlayQueueStore";
 import { useScrollLock } from "../../hooks/useScrollLock";
 
 const LATER_KEY = "attendx_profile_prompt_later_at";
@@ -52,29 +53,68 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
     setDepartment(user.department || "");
   }, [user]);
 
+  const {
+    activeOverlay,
+    claimOverlay,
+    releaseOverlay,
+    markProfileResolved,
+    resetQueue,
+  } = useOverlayQueueStore();
+
   useEffect(() => {
     if (!isAuthenticated) {
       setIsSheetOpen(false);
       setNudgeDismissed(false);
+      resetQueue();
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, resetQueue]);
 
   useEffect(() => {
-    if (!missingDetails || disabled || isExcludedRoute) return;
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (!isAuthenticated) return;
+    if (disabled || isExcludedRoute || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setIsSheetOpen(false);
+      releaseOverlay("profile");
+      if (disabled) markProfileResolved(true);
+      return;
+    }
+    if (!missingDetails) {
+      markProfileResolved(true);
+      return;
+    }
     try {
       const lastLater = Number(localStorage.getItem(LATER_KEY) || "0");
-      if (lastLater && Date.now() - lastLater < SNOOZE_MS) return;
+      if (lastLater && Date.now() - lastLater < SNOOZE_MS) {
+        markProfileResolved(true);
+        return;
+      }
     } catch {}
-    const t = window.setTimeout(() => setIsSheetOpen(true), 2200);
+
+    const t = window.setTimeout(() => {
+      if (claimOverlay("profile")) {
+        setIsSheetOpen(true);
+      } else {
+        markProfileResolved(true);
+      }
+    }, 1200);
     return () => window.clearTimeout(t);
-  }, [missingDetails, disabled, isExcludedRoute]);
+  }, [isAuthenticated, missingDetails, disabled, isExcludedRoute, claimOverlay, releaseOverlay, markProfileResolved]);
+
+  const handleLater = useCallback(() => {
+    try {
+      localStorage.setItem(LATER_KEY, String(Date.now()));
+    } catch {}
+    setIsSheetOpen(false);
+    markProfileResolved(true);
+  }, [markProfileResolved]);
 
   useEffect(() => {
-    const onOpen = () => setIsSheetOpen(true);
+    const onOpen = () => {
+      if (!claimOverlay("profile")) return;
+      setIsSheetOpen(true);
+    };
     window.addEventListener("attendx-open-profile-prompt", onOpen);
     return () => window.removeEventListener("attendx-open-profile-prompt", onOpen);
-  }, []);
+  }, [claimOverlay]);
 
   useScrollLock(isSheetOpen);
 
@@ -85,14 +125,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
       return true;
     });
     return () => unregister();
-  });
-
-  const handleLater = () => {
-    try {
-      localStorage.setItem(LATER_KEY, String(Date.now()));
-    } catch {}
-    setIsSheetOpen(false);
-  };
+  }, [isSheetOpen, handleLater]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +175,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
       setNewPassword("");
       setIsSheetOpen(false);
       setNudgeDismissed(true);
+      markProfileResolved(true);
       try {
         const { triggerDynamicHUD } = await import("../ui/dynamic-island-hud");
         triggerDynamicHUD({
@@ -351,12 +385,12 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
 
       {/* Floating Bottom Nudge Pill above BottomNav */}
       <AnimatePresence>
-        {!isSheetOpen && !nudgeDismissed && (
+        {!isSheetOpen && !nudgeDismissed && activeOverlay === null && (
           <motion.div
             initial={{ y: 24, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 24, opacity: 0 }}
-            className="fixed left-3 right-3 sm:left-auto sm:right-6 sm:w-[340px] bottom-[84px] sm:bottom-6 z-[45] rounded-full bg-[#121915]/95 backdrop-blur-xl border border-white/15 px-3 py-2 shadow-2xl flex items-center justify-between gap-2.5 text-white"
+            className="fixed left-3 right-3 sm:left-auto sm:right-6 sm:w-[340px] bottom-[calc(6.15rem+env(safe-area-inset-bottom,0px))] sm:bottom-6 z-[35] rounded-full bg-[#121915]/95 backdrop-blur-xl border border-white/15 px-3 py-2 shadow-2xl flex items-center justify-between gap-2.5 text-white"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-full bg-[#b7f357]/15 border border-[#b7f357]/30 text-[#b7f357] flex items-center justify-center shrink-0">
@@ -372,7 +406,10 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsSheetOpen(true)}
+                onClick={() => {
+                  if (!claimOverlay("profile")) return;
+                  setIsSheetOpen(true);
+                }}
                 className="px-3 py-1.5 rounded-full bg-white text-black font-bold text-[11px] hover:bg-white/90 cursor-pointer transition"
               >
                 Add

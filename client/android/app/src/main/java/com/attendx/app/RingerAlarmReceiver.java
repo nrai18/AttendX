@@ -245,16 +245,19 @@ public class RingerAlarmReceiver extends BroadcastReceiver {
 
     private void handleMuteForClass(Context context, Intent intent) {
         int notifId = intent.getIntExtra(EXTRA_NOTIF_ID, 0);
-        String className = intent.getStringExtra(RingerForegroundService.EXTRA_CLASS_NAME);
-        long unmuteEpochMs = intent.getLongExtra(RingerForegroundService.EXTRA_UNMUTE_EPOCH, System.currentTimeMillis() + 60L * 60L * 1000L);
-        if (unmuteEpochMs <= System.currentTimeMillis()) {
-            unmuteEpochMs = System.currentTimeMillis() + 60L * 60L * 1000L;
+        long unmuteEpochMs = intent.getLongExtra(RingerForegroundService.EXTRA_UNMUTE_EPOCH, -1L);
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (unmuteEpochMs <= 0L || unmuteEpochMs <= System.currentTimeMillis()) {
+            if (nm != null && notifId != 0) {
+                nm.cancel(notifId);
+            }
+            return;
         }
+        String className = intent.getStringExtra(RingerForegroundService.EXTRA_CLASS_NAME);
         if (className == null || className.trim().isEmpty()) {
             className = "Class";
         }
 
-        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null && notifId != 0) {
             nm.cancel(notifId);
         }

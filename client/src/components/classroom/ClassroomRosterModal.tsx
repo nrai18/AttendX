@@ -448,7 +448,7 @@ export const ClassroomRosterModal: React.FC<ClassroomRosterModalProps> = ({
                                       subtitle: `${m.name} was removed & notified`,
                                       durationMs: 3600,
                                     });
-                                    window.dispatchEvent(new Event("fcm_classroom_deleted"));
+                                    window.dispatchEvent(new CustomEvent("classroom_member_removed", { detail: { classroomId, memberId: m.userId } }));
                                   } catch (err: any) {
                                     toast.error(err?.response?.data?.message || "Failed to remove member");
                                   }

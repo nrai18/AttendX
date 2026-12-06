@@ -631,13 +631,21 @@ export function App() {
 
     reconcileAndSync();
 
+    let disposed = false;
     let appStateHandle: any = null;
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (disposed) return;
         if (isActive) {
           reconcileAndSync();
         }
-      }).then(h => { appStateHandle = h; });
+      }).then((h) => {
+        if (disposed) {
+          h.remove().catch(() => {});
+        } else {
+          appStateHandle = h;
+        }
+      }).catch(() => {});
     }
 
     const handleVisibilityChange = () => {
@@ -653,13 +661,14 @@ export function App() {
     window.addEventListener("focus", reconcileAndSync);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
+      disposed = true;
       window.removeEventListener("attendance-updated", syncWidgets);
       window.removeEventListener("timetable-updated", syncWidgets);
       window.removeEventListener("semester-updated", syncWidgets);
       window.removeEventListener("events-updated", syncWidgets);
       window.removeEventListener("focus", reconcileAndSync);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      if (appStateHandle) appStateHandle.remove();
+      if (appStateHandle) appStateHandle.remove().catch(() => {});
     };
   }, []);
 
@@ -723,8 +732,10 @@ export function App() {
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
     let lockStateHandle: any = null;
     CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+      if (disposed) return;
       const lockState = useAppLockStore.getState();
       if (isActive) {
         lockState.evaluateForegroundResume();
@@ -733,8 +744,12 @@ export function App() {
         lockState.recordBackground();
       }
     }).then((h) => {
-      lockStateHandle = h;
-    });
+      if (disposed) {
+        h.remove().catch(() => {});
+      } else {
+        lockStateHandle = h;
+      }
+    }).catch(() => {});
     const onVisibility = () => {
       const lockState = useAppLockStore.getState();
       if (document.visibilityState === "hidden") {
@@ -746,8 +761,9 @@ export function App() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
-      if (lockStateHandle) lockStateHandle.remove();
+      if (lockStateHandle) lockStateHandle.remove().catch(() => {});
     };
   }, []);
 

@@ -216,7 +216,7 @@ export const ScheduleDate: React.FC<ScheduleDateProps> = ({ onApply, onCancel })
 
             <footer className="h-16 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-950/50 flex items-center justify-end px-6 gap-3 shrink-0">
                 <button onClick={onCancel} className="px-4 py-1.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-900 dark:hover:text-white transition-colors">Cancel</button>
-                <button onClick={() => onApply?.(range)} className="px-5 py-1.5 rounded-full bg-neutral-900 dark:bg-neutral-100 text-gray-50 dark:text-black text-xs font-semibold hover:opacity-90 transition-all shadow-lg active:scale-95">Apply</button>
+                <button onClick={() => onApply?.({ start: range.start, end: range.end || range.start })} className="px-5 py-1.5 rounded-full bg-neutral-900 dark:bg-neutral-100 text-gray-50 dark:text-black text-xs font-semibold hover:opacity-90 transition-all shadow-lg active:scale-95">Apply</button>
             </footer>
         </div>
     );

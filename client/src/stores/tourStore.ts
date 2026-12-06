@@ -2,6 +2,7 @@ import { create } from "zustand";
 import pkg from "../../package.json";
 import { api } from "../lib/api";
 import { useAuthStore } from "./authStore";
+import { useOverlayQueueStore } from "./overlayQueueStore";
 
 export type TourMode = "onboarding" | "post_update" | "manual";
 
@@ -219,14 +220,22 @@ export const useTourStore = create<TourState>((set, get) => ({
   maybePromptTour: (mode = "onboarding", userMeta) => {
     try {
       // Prompt every new user AND any existing user who has never taken the app tour (Prisma: hasTakenAppTour === false)
-      if (userMeta?.hasTakenAppTour !== false) return;
-      if (sessionStorage.getItem(SESSION_PROMPT_DISMISSED_KEY) === "1") return;
+      if (userMeta?.hasTakenAppTour !== false) {
+        useOverlayQueueStore.getState().markTourResolved(true);
+        return;
+      }
+      if (sessionStorage.getItem(SESSION_PROMPT_DISMISSED_KEY) === "1") {
+        useOverlayQueueStore.getState().markTourResolved(true);
+        return;
+      }
       if (get().isEntryOpen || get().isTourActive) return;
+      if (!useOverlayQueueStore.getState().claimOverlay("tour")) return;
       set({ isEntryOpen: true, isTourActive: false, stepIndex: 0, mode });
     } catch {}
   },
 
   openEntrySheet: (mode = "manual") => {
+    useOverlayQueueStore.getState().claimOverlay("tour");
     set({ isEntryOpen: true, isTourActive: false, stepIndex: 0, mode });
   },
 
@@ -235,6 +244,7 @@ export const useTourStore = create<TourState>((set, get) => ({
       // Dismiss only for this browser session; keep hasTakenAppTour = false so we ask again next session
       sessionStorage.setItem(SESSION_PROMPT_DISMISSED_KEY, "1");
     } catch {}
+    useOverlayQueueStore.getState().markTourResolved(true);
     set({ isEntryOpen: false, isTourActive: false, stepIndex: 0 });
   },
 
@@ -297,6 +307,7 @@ export const useTourStore = create<TourState>((set, get) => ({
           .catch(() => {});
       }
     } catch {}
+    useOverlayQueueStore.getState().markTourResolved(true);
     set({ isEntryOpen: false, isTourActive: false, stepIndex: 0 });
   },
 }));

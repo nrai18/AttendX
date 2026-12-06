@@ -3,6 +3,7 @@ import fs from "fs";
 import { AIManager } from "../utils/ai_manager";
 import { EmailService } from "./email.service";
 import { AttendanceService } from "./attendance.service";
+import { CacheService } from "./cache.service";
 import { prisma } from "../lib/prisma";
 
 export type IntentType =
@@ -480,14 +481,13 @@ export class CustomMlCopilotService {
         ? (totalAttended / totalClasses) * 100
         : 100;
 
-    const pGlobal = globalTarget / 100;
     const overallSafeBunks =
-      totalClasses > 0 && pGlobal > 0
-        ? Math.max(0, Math.floor((totalAttended - pGlobal * totalClasses) / pGlobal))
+      totalClasses > 0 && globalTarget > 0
+        ? Math.max(0, Math.floor((100 * totalAttended - globalTarget * totalClasses) / globalTarget))
         : 0;
     const overallNeeded =
-      totalClasses > 0 && pGlobal < 1
-        ? Math.max(0, Math.ceil((pGlobal * totalClasses - totalAttended) / (1 - pGlobal)))
+      totalClasses > 0 && globalTarget < 100
+        ? Math.max(0, Math.ceil((globalTarget * totalClasses - 100 * totalAttended) / (100 - globalTarget)))
         : 0;
 
     const subjectsDigest = (context.subjects || []).map((s: any) => {
@@ -495,9 +495,8 @@ export class CustomMlCopilotService {
       const tot = Number(s.total || 0);
       const tgt = Number(s.target ?? globalTarget);
       const pct = s.percentage !== undefined ? Number(s.percentage) : tot > 0 ? (att / tot) * 100 : 100;
-      const p = tgt / 100;
-      const safeBunksLeft = tot > 0 && p > 0 ? Math.max(0, Math.floor((att - p * tot) / p)) : 0;
-      const classesNeededForTarget = tot > 0 && p < 1 ? Math.max(0, Math.ceil((p * tot - att) / (1 - p))) : 0;
+      const safeBunksLeft = tot > 0 && tgt > 0 ? Math.max(0, Math.floor((100 * att - tgt * tot) / tgt)) : 0;
+      const classesNeededForTarget = tot > 0 && tgt < 100 ? Math.max(0, Math.ceil((tgt * tot - 100 * att) / (100 - tgt))) : 0;
       return {
 
         id: s.id,
@@ -646,17 +645,36 @@ export class CustomMlCopilotService {
     let totalClasses = 0;
     const dailySummaries: { date: string; summary: string; remarks?: string[]; events?: string[]; eventObjects?: any[] }[] = [];
 
-    const endDate = customEndDate ? new Date(customEndDate) : new Date();
-    const startDate = customStartDate ? new Date(customStartDate) : new Date();
-    if (!customStartDate) {
-      if (reportType === "monthly") startDate.setDate(startDate.getDate() - 30);
-      else if (reportType === "semester" && context.startDate) startDate.setTime(new Date(context.startDate).getTime());
-      else if (reportType === "custom") startDate.setDate(startDate.getDate() - 30);
-      else startDate.setDate(startDate.getDate() - 7);
+    const wallNow = this.toWallClock(context.localTime);
+    const parseBoundaryIso = (raw?: string, fallback?: Date): string => {
+      if (raw) {
+        const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+        if (m) return m[1];
+        const w = this.toWallClock(raw);
+        return w.toISOString().slice(0, 10);
+      }
+      const d = fallback || wallNow;
+      return d.toISOString().slice(0, 10);
+    };
+
+    const endIso = parseBoundaryIso(customEndDate, wallNow);
+    let startIso = customStartDate ? parseBoundaryIso(customStartDate) : "";
+    if (!startIso) {
+      const sWall = new Date(Date.UTC(wallNow.getUTCFullYear(), wallNow.getUTCMonth(), wallNow.getUTCDate()));
+      if (reportType === "monthly" || reportType === "custom") sWall.setUTCDate(sWall.getUTCDate() - 30);
+      else if (reportType === "semester" && context.startDate) {
+        startIso = parseBoundaryIso(String(context.startDate));
+      } else {
+        sWall.setUTCDate(sWall.getUTCDate() - 7);
+      }
+      if (!startIso) startIso = sWall.toISOString().slice(0, 10);
     }
 
-    const formattedStartDate = startDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    const formattedEndDate = endDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    const startDate = new Date(`${startIso}T00:00:00.000Z`);
+    const endDate = new Date(`${endIso}T23:59:59.999Z`);
+
+    const formattedStartDate = startDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const formattedEndDate = new Date(`${endIso}T00:00:00.000Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
     if (context.userId) {
       try {
@@ -694,24 +712,18 @@ export class CustomMlCopilotService {
           logsByDate.set(dIso, list);
         }
 
-        const currDate = new Date(startDate);
-        currDate.setHours(0, 0, 0, 0);
-        const endObj = new Date(endDate);
-        endObj.setHours(23, 59, 59, 999);
-        const pad = (n: number) => String(n).padStart(2, "0");
+        const currUtc = new Date(`${startIso}T00:00:00.000Z`);
+        const endUtc = new Date(`${endIso}T00:00:00.000Z`);
 
-        while (currDate <= endObj) {
-          const dateIso = `${currDate.getFullYear()}-${pad(currDate.getMonth() + 1)}-${pad(currDate.getDate())}`;
+        while (currUtc <= endUtc) {
+          const dateIso = currUtc.toISOString().slice(0, 10);
           const dayLogs = logsByDate.get(dateIso) || [];
           const activeEvents = (context.calendarEvents || []).filter((e: any) => {
             const rawStart = e.startDate || e.date;
             if (!rawStart) return false;
-            const eStart = new Date(rawStart);
-            if (isNaN(eStart.getTime())) return false;
-            eStart.setHours(0, 0, 0, 0);
-            const eEnd = e.endDate ? new Date(e.endDate) : new Date(eStart);
-            eEnd.setHours(23, 59, 59, 999);
-            return currDate >= eStart && currDate <= eEnd;
+            const eStartIso = parseBoundaryIso(String(rawStart));
+            const eEndIso = e.endDate ? parseBoundaryIso(String(e.endDate)) : eStartIso;
+            return dateIso >= eStartIso && dateIso <= eEndIso;
           });
 
           if (dayLogs.length > 0 || activeEvents.length > 0) {
@@ -748,7 +760,7 @@ export class CustomMlCopilotService {
             if (off > 0) parts.push(`${off} off`);
 
             const summary = parts.length > 0 ? parts.join(", ") : eventObjects.length > 0 ? "No classes" : "No activity";
-            const dateStr = currDate.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+            const dateStr = currUtc.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
             dailySummaries.push({
               date: dateStr,
               summary,
@@ -757,15 +769,17 @@ export class CustomMlCopilotService {
               eventObjects,
             });
           }
-          currDate.setDate(currDate.getDate() + 1);
+          currUtc.setUTCDate(currUtc.getUTCDate() + 1);
         }
       } catch (dbErr) {
         console.error("[CustomMlCopilotService] Fast report batch query failed:", dbErr);
       }
     }
 
+    const periodPercentage =
+      totalClasses > 0 ? Number(((classesAttended / totalClasses) * 100).toFixed(2)) : (context.overallPercentage ?? 100);
     const stats = {
-      overallPercentage: context.overallPercentage ?? 100,
+      overallPercentage: periodPercentage,
       attended: classesAttended,
       missed: classesMissed,
       off: classesOff,
@@ -2200,9 +2214,8 @@ export class CustomMlCopilotService {
 
       if (matchedSub) {
         const effTarget = customTargetPct ?? matchedSub.target;
-        const pEff = effTarget / 100;
-        const safeBunksEff = matchedSub.total > 0 && pEff > 0 ? Math.max(0, Math.floor((matchedSub.attended - pEff * matchedSub.total) / pEff)) : 0;
-        const neededEff = matchedSub.total > 0 && pEff < 1 ? Math.max(0, Math.ceil((pEff * matchedSub.total - matchedSub.attended) / (1 - pEff))) : 0;
+        const safeBunksEff = matchedSub.total > 0 && effTarget > 0 ? Math.max(0, Math.floor((100 * matchedSub.attended - effTarget * matchedSub.total) / effTarget)) : 0;
+        const neededEff = matchedSub.total > 0 && effTarget < 100 ? Math.max(0, Math.ceil((effTarget * matchedSub.total - 100 * matchedSub.attended) / (100 - effTarget))) : 0;
         const bufferMsg =
           matchedSub.pct >= effTarget
             ? safeBunksEff > 0
@@ -2293,10 +2306,10 @@ export class CustomMlCopilotService {
       if (isMiss) {
         reply = `If you miss **${count}** class${count !== 1 ? "es" : ""} of **${subDigest.name}**, your attendance moves from **${subDigest.pct.toFixed(1)}%** to **${projectedPct.toFixed(1)}%** (${projectedAttended}/${projectedTotal} classes). `;
         if (projectedPct >= subDigest.target) {
-          const bunksAfter = Math.max(0, Math.floor((projectedAttended - p * projectedTotal) / p));
+          const bunksAfter = subDigest.target > 0 ? Math.max(0, Math.floor((100 * projectedAttended - subDigest.target * projectedTotal) / subDigest.target)) : 0;
           reply += `You remain **safe** above your ${subDigest.target}% target with **${bunksAfter}** safe bunk${bunksAfter !== 1 ? "s" : ""} remaining.`;
         } else {
-          const recoverNeeded = p < 1 ? Math.max(0, Math.ceil((p * projectedTotal - projectedAttended) / (1 - p))) : 0;
+          const recoverNeeded = subDigest.target < 100 ? Math.max(0, Math.ceil((subDigest.target * projectedTotal - 100 * projectedAttended) / (100 - subDigest.target))) : 0;
           reply += `Warning: This drops you **below your ${subDigest.target}% target**! You would need to attend **${recoverNeeded}** consecutive classes to recover.`;
         }
       } else {
@@ -2899,8 +2912,9 @@ export class CustomMlCopilotService {
             try {
               await prisma.user.update({
                 where: { id: context.userId },
-                data: { birthday: new Date(isoPayload) },
+                data: { birthday: new Date(isoPayload), lastBirthdayEmailSentAt: null },
               });
+              await CacheService.del(context.userId, "user:record").catch(() => {});
               context.userBirthday = isoPayload;
             } catch (err) {
               console.error("[AIChat:BirthdayUpdate] Error updating user birthday:", err);
@@ -3986,11 +4000,15 @@ ${ordContext}`;
         reply = `It's mathematically impossible to reach exactly 100% since you have already missed classes.`;
         for (const key in simulation) delete simulation[key];
       } else {
-        const requiredClasses = Math.ceil(((targetPct / 100) * currentTot - currentAtt) / (1 - (targetPct / 100)));
+        const requiredClasses = targetPct < 100
+          ? Math.ceil((targetPct * currentTot - 100 * currentAtt) / (100 - targetPct))
+          : 0;
         
         if (requiredClasses <= 0) {
           // User is above target, so calculate how many they can miss
-          const safeToMiss = Math.floor((currentAtt - (targetPct / 100) * currentTot) / (targetPct / 100));
+          const safeToMiss = targetPct > 0
+            ? Math.floor((100 * currentAtt - targetPct * currentTot) / targetPct)
+            : 0;
           
           if (safeToMiss > 0) {
             reply = appendDateWarning(`In ${simulation.subjectName}, you currently have ${currentAtt} attended out of ${currentTot} classes (${currentPct.toFixed(2)}%). You can safely miss ${safeToMiss} consecutive class(es) and still stay at or above ${targetPct}%.`);
@@ -4072,65 +4090,9 @@ ${ordContext}`;
       let reportType = "weekly";
       if (/\b(semester|term)\b/i.test(lower)) reportType = "semester";
       else if (/\b(monthly|month)\b/i.test(lower)) reportType = "monthly";
-      let reportTitle = reportType.charAt(0).toUpperCase() + reportType.slice(1) + " Attendance Report";
-      let userEmail = context.userEmail || "";
-      let userName = context.userName || "Student";
-      if (context.userId) {
-        try {
-          const user = await prisma.user.findUnique({
-            where: { id: context.userId },
-            select: { email: true, name: true },
-          });
-          if (user) {
-            userEmail = user.email || userEmail;
-            userName = user.name || userName;
-          }
-        } catch (dbErr) {
-          console.error("[CustomMlCopilotService] Error fetching user in fallback:", dbErr);
-        }
-      }
-
-      const stats = {
-        overallPercentage: context.overallPercentage ?? 100,
-        weeklyAttended: context.totalAttended ?? 0,
-        weeklyTotal: context.totalClasses ?? 0,
-        subjects: context.subjects || [],
-      };
-
-      let reply = `I have prepared your ${reportType} attendance report summary.`;
-      if (userEmail) {
-        try {
-          let mailRes: { success: boolean; data?: any; error?: any };
-          if (reportType === "monthly") {
-             mailRes = await EmailService.sendMonthlyReport(userEmail, userName, stats);
-          } else if (reportType === "weekly") {
-             mailRes = await EmailService.sendWeeklyReport(userEmail, userName, stats);
-          } else {
-             mailRes = await EmailService.sendCustomReport(userEmail, userName, stats, reportTitle);
-          }
-          if (mailRes?.success) {
-            reply = `I have dispatched your detailed ${reportType} attendance report to ${userEmail}.`;
-          } else {
-            reply = `I prepared your ${reportType} report, but email delivery to ${userEmail} failed (${mailRes?.error?.message || 'Delivery error'}).`;
-          }
-        } catch (mailErr: any) {
-          console.error("[CustomMlCopilotService] Error sending report email in fallback:", mailErr);
-          reply = `I prepared your ${reportType} report, but an error occurred while emailing it.`;
-        }
-      } else {
-        reply = `I prepared your ${reportType} attendance report, but no email address is linked to your account.`;
-      }
-
-      const action = this.createAction(
-        "TRIGGER_REPORT",
-        { email: userEmail, stats, type: reportType },
-        userEmail ? `email:${userEmail}` : "user:report",
-        `Send ${reportType} attendance report to ${userEmail || "registered email"}`,
-        `Safe action: Dispatches ${reportType} attendance report email.`
-      );
-
+      const reportTitle = reportType.charAt(0).toUpperCase() + reportType.slice(1) + " Attendance Report";
+      const { reply, action } = await this.dispatchFastReport(reportType, reportTitle, context);
       return {
-
         intent: "TRIGGER_REPORT",
         reply,
         response: reply,
@@ -4310,7 +4272,7 @@ ${ordContext}`;
       let projectedTotal = currentTotal + count;
       if (!isMiss) projectedAttended += count;
       const projectedPct = (projectedAttended / projectedTotal) * 100;
-      const safeBunks = Math.max(0, Math.floor((currentAttended - (targetPct / 100) * currentTotal) / (targetPct / 100)));
+      const safeBunks = targetPct > 0 ? Math.max(0, Math.floor((100 * currentAttended - targetPct * currentTotal) / targetPct)) : 0;
 
       let reply = "";
       if (isMiss) {
@@ -4318,7 +4280,8 @@ ${ordContext}`;
         if (projectedPct >= targetPct) {
           reply += `You remain above your ${targetPct}% target with ${Math.max(0, safeBunks - count)} safe leave${safeBunks - count !== 1 ? "s" : ""} remaining.`;
         } else {
-          reply += `This drops you below your ${targetPct}% target. You will need to attend ${Math.ceil(((targetPct / 100) * projectedTotal - projectedAttended) / (1 - targetPct / 100))} consecutive classes to recover.`;
+          const needRecover = targetPct < 100 ? Math.ceil((targetPct * projectedTotal - 100 * projectedAttended) / (100 - targetPct)) : 0;
+          reply += `This drops you below your ${targetPct}% target. You will need to attend ${needRecover} consecutive classes to recover.`;
         }
       } else {
         reply = `If you attend the next ${count} class${count > 1 ? "es" : ""} of ${resolvedSubject.name}, your attendance rises from ${currentPct.toFixed(1)}% to ${projectedPct.toFixed(1)}% (${projectedAttended}/${projectedTotal} classes).`;

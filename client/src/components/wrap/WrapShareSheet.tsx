@@ -1683,7 +1683,7 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[10060] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[10060] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center px-0 sm:p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))]"
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -1691,7 +1691,7 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="preserve-dark w-full sm:max-w-md bg-[#181918] text-white border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5 shadow-2xl">
+      <div className="preserve-dark w-full sm:max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] overflow-y-auto bg-[#181918] text-white border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-3.5 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-white/20 mx-auto sm:hidden" />
 
         <div className="flex items-center justify-between gap-2">

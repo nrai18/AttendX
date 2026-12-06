@@ -381,6 +381,12 @@ export class TimetableService {
     });
     if (!ownsSemester) throw new Error("Forbidden: Semester does not belong to user");
 
+    const ownsSubject = await prisma.subject.findFirst({
+      where: { id: data.subjectId, userId, semesterId: data.semesterId },
+      select: { id: true },
+    });
+    if (!ownsSubject) throw new Error("Forbidden: Subject does not belong to user's semester");
+
     const dayOfWeek = Number(data.dayOfWeek);
     const startTime = normalizeTimeString(data.startTime, "09:00");
     const endTime = normalizeTimeString(data.endTime, "10:00");
@@ -435,6 +441,13 @@ export class TimetableService {
     const oldSlot = await this.verifySlotOwnership(userId, slotId);
     
     const targetSubjId = data.subjectId !== undefined ? data.subjectId : oldSlot.subjectId;
+    if (data.subjectId !== undefined && data.subjectId !== oldSlot.subjectId) {
+      const ownsTargetSubj = await prisma.subject.findFirst({
+        where: { id: targetSubjId, userId, semesterId: oldSlot.semesterId },
+        select: { id: true },
+      });
+      if (!ownsTargetSubj) throw new Error("Forbidden: Subject does not belong to user's semester");
+    }
     const targetDay = data.dayOfWeek !== undefined ? Number(data.dayOfWeek) : oldSlot.dayOfWeek;
     const normStartTime = data.startTime !== undefined ? normalizeTimeString(data.startTime, oldSlot.startTime) : oldSlot.startTime;
     const normEndTime = data.endTime !== undefined ? normalizeTimeString(data.endTime, oldSlot.endTime) : oldSlot.endTime;
@@ -551,7 +564,7 @@ export class TimetableService {
       newEndB = newEndA + durB;
     }
 
-    const tx = prisma;
+    return prisma.$transaction(async (tx) => {
       // In-place logical timing swap: Preserves intrinsic class duration (e.g. 100m lab remains 100m,
       // 50m lecture remains 50m). Slots preserve their own UUIDs, subjects, and rooms.
       // No slots are retired, no attendance logs orphaned, and no spurious versions created.
@@ -573,6 +586,104 @@ export class TimetableService {
         }
       });
       return { success: true };
+    });
+  }
+
+  static async mergeSlots(
+    userId: string,
+    primarySlotId: string,
+    secondarySlotId: string,
+    opts?: { slotType?: string; room?: string | null }
+  ) {
+    if (primarySlotId === secondarySlotId) {
+      throw new Error("Cannot merge a slot with itself");
+    }
+    const primary = await this.verifySlotOwnership(userId, primarySlotId);
+    const secondary = await this.verifySlotOwnership(userId, secondarySlotId);
+    if (primary.semesterId !== secondary.semesterId) {
+      throw new Error("Cannot merge slots across different semesters");
+    }
+    if (primary.validUntil !== null || secondary.validUntil !== null) {
+      throw new Error("Cannot merge archived timetable slots");
+    }
+    if (primary.dayOfWeek !== secondary.dayOfWeek || primary.subjectId !== secondary.subjectId) {
+      throw new Error("Merged slots must share the same day and subject");
+    }
+
+    const toMins = (t: string) => {
+      const [h, m] = String(t || "").split(":").map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN;
+    };
+    const fmt = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+    const s1 = toMins(primary.startTime);
+    const e1 = toMins(primary.endTime);
+    const s2 = toMins(secondary.startTime);
+    const e2 = toMins(secondary.endTime);
+    if (!Number.isFinite(s1) || !Number.isFinite(e1) || !Number.isFinite(s2) || !Number.isFinite(e2)) {
+      throw new Error("Invalid slot timings for merge");
+    }
+
+    const mergedStart = fmt(Math.min(s1, s2));
+    const mergedEnd = fmt(Math.max(e1, e2));
+    const resolvedType = (
+      opts?.slotType ||
+      (primary.slotType === "practical" || secondary.slotType === "practical" ? "practical" : primary.slotType)
+    ).toLowerCase() === "practical"
+      ? ("practical" as const)
+      : ("lecture" as const);
+    const resolvedRoom = opts?.room !== undefined ? opts.room : (primary.room || secondary.room || null);
+
+    return prisma.$transaction(async (tx) => {
+      const [primaryAtt, secondaryAtt] = await Promise.all([
+        tx.attendance.findMany({ where: { timetableSlotId: primarySlotId, userId } }),
+        tx.attendance.findMany({ where: { timetableSlotId: secondarySlotId, userId } }),
+      ]);
+
+      const primaryByDay = new Map<string, any>();
+      for (const a of primaryAtt) {
+        primaryByDay.set(`${a.subjectId}_${new Date(a.date).toISOString().slice(0, 10)}`, a);
+      }
+
+      for (const secLog of secondaryAtt) {
+        const key = `${secLog.subjectId}_${new Date(secLog.date).toISOString().slice(0, 10)}`;
+        const existing = primaryByDay.get(key);
+        if (existing) {
+          const secMarked = ["present", "absent", "medical", "od"].includes(secLog.status);
+          const priMarked = ["present", "absent", "medical", "od"].includes(existing.status);
+          if (secMarked && !priMarked) {
+            await tx.attendance.update({
+              where: { id: existing.id },
+              data: { status: secLog.status, remarks: secLog.remarks || existing.remarks },
+            });
+          }
+          await tx.attendance.delete({ where: { id: secLog.id } });
+        } else {
+          await tx.attendance.update({
+            where: { id: secLog.id },
+            data: { timetableSlotId: primarySlotId },
+          });
+        }
+      }
+
+      await tx.timetableOverride.updateMany({
+        where: { originalSlotId: secondarySlotId },
+        data: { originalSlotId: primarySlotId },
+      });
+
+      await tx.timetableSlot.delete({ where: { id: secondarySlotId } });
+
+      return tx.timetableSlot.update({
+        where: { id: primarySlotId },
+        data: {
+          startTime: mergedStart,
+          endTime: mergedEnd,
+          slotType: resolvedType,
+          room: resolvedRoom,
+        },
+        include: { subject: true },
+      });
+    });
   }
 
 
@@ -1281,6 +1392,14 @@ CRITICAL EXTRACTION RULES:
       if (activeSem) {
         semesterId = activeSem.id;
       }
+    } else {
+      const ownsSem = await prisma.semester.findFirst({
+        where: { id: semesterId, userId },
+        select: { id: true },
+      });
+      if (!ownsSem) {
+        throw new Error("Forbidden: Semester does not belong to user");
+      }
     }
 
     const subjects = await prisma.subject.findMany({
@@ -1297,7 +1416,7 @@ CRITICAL EXTRACTION RULES:
       conditions.push({ semester: { userId } });
     }
 
-    const whereCond = { OR: conditions };
+    const whereCond = { OR: conditions, semester: { userId } };
 
     // Instead of hard-deleting the slots, we archive them by setting validUntil to now.
     // This preserves historical attendance links and adds the timetable to the Archive modal.
@@ -1643,10 +1762,13 @@ CRITICAL EXTRACTION RULES:
         )
       );
 
-      const nullSlotLogMap = new Map<string, string>();
+      const nullSlotLogMap = new Map<string, string[]>();
       for (const l of existingLogs) {
         if (!l.timetableSlotId && !l.overrideId) {
-          nullSlotLogMap.set(`${l.date.toISOString().split("T")[0]}_${l.subjectId}`, l.id);
+          const k = `${l.date.toISOString().split("T")[0]}_${l.subjectId}`;
+          const list = nullSlotLogMap.get(k);
+          if (list) list.push(l.id);
+          else nullSlotLogMap.set(k, [l.id]);
         }
       }
 
@@ -1681,7 +1803,11 @@ CRITICAL EXTRACTION RULES:
         existingLogSet.add(dedupKey);
 
         const nullSlotKey = `${dateStr}_${subjectId}`;
-        const existingNullId = nullSlotLogMap.get(nullSlotKey);
+        const existingNullQueue = nullSlotLogMap.get(nullSlotKey);
+        const existingNullId = existingNullQueue?.shift();
+        if (existingNullQueue && existingNullQueue.length === 0) {
+          nullSlotLogMap.delete(nullSlotKey);
+        }
         if (existingNullId) {
           if (timetableSlotId || overrideId) {
             nullSlotUpdates.push({
@@ -1690,7 +1816,6 @@ CRITICAL EXTRACTION RULES:
               overrideId: overrideId || undefined,
             });
           }
-          nullSlotLogMap.delete(nullSlotKey);
           continue;
         }
 

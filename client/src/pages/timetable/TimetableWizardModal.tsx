@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, Wand2, BookOpen, FlaskConical, Sparkles, X, ChevronRight, ChevronLeft, Check, Layers, Users, Calendar } from "lucide-react";
 import { COURSE_CURRICULUM, resolveSubjectName, BRANCH_NAMES } from "../../utils/subjectDictionary";
 import { formatTimeRange, normalizeTimeString } from "../../utils/timeUtils";
@@ -66,7 +67,24 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
         setSelectedBranch(branches[0]);
       }
       if (sems.length > 0) {
-        setSelectedSemester(Number(sems[0]));
+        const numSems = sems.map((n: any) => Number(n)).filter((n: number) => !isNaN(n));
+        const hasOdd = numSems.some((n: number) => n % 2 !== 0);
+        const hasEven = numSems.some((n: number) => n % 2 === 0);
+        const preferredTerm: "odd" | "even" =
+          termType === "odd" && hasOdd
+            ? "odd"
+            : termType === "even" && hasEven
+              ? "even"
+              : hasOdd
+                ? "odd"
+                : "even";
+        setTermType(preferredTerm);
+        const matchingSem = numSems.find((n: number) =>
+          preferredTerm === "odd" ? n % 2 !== 0 : n % 2 === 0
+        );
+        if (matchingSem !== undefined) {
+          setSelectedSemester(matchingSem);
+        }
       }
       setStep(1);
     }
@@ -228,7 +246,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
       const cleanCode = (slot.code || "").replace(/\s*\([LPT]\)/gi, "").trim().toUpperCase();
       const isElective = slot.isProgramElective || slot.isMinorElective || slot.isElective || electiveCodesSet.has(cleanCode);
 
-      if (isElectiveSem && isElective && selectedElectives.length > 0) {
+      if (isElectiveSem && isElective) {
         if (!selectedElectives.map((c) => c.toUpperCase()).includes(cleanCode)) {
           return false;
         }
@@ -322,11 +340,11 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
     }
   };
 
-  if (!isOpen || !setupPayload) return null;
+  if (!isOpen || !setupPayload || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-card border border-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="relative w-full max-w-2xl bg-card border border-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]">
         
         {/* Header gradient bar */}
         <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
@@ -377,7 +395,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
         </div>
 
         {/* Body Content */}
-        <div className="p-4 sm:p-6 md:p-8 overflow-y-auto space-y-5 sm:space-y-6 flex-1">
+        <div className="p-4 sm:p-6 md:p-8 min-h-0 overflow-y-auto space-y-5 sm:space-y-6 flex-1">
           
           {/* STEP 1: Branch & Semester Selection */}
           {step === 1 && (
@@ -451,7 +469,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
                   <Calendar className="w-4 h-4 text-purple-500" />
                   Select Your Semester ({termType === "odd" ? "Odd Semesters" : "Even Semesters"})
                 </label>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {filteredSemesters.map((sem: number) => {
                     const isElective = sem >= 5;
                     return (
@@ -793,6 +811,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

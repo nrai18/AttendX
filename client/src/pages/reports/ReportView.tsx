@@ -184,8 +184,8 @@ export const ReportView: React.FC = () => {
     }
 
     return {
-      weeklyStats: { attended: wAttended, total: wTotal, missed: wTotal - wAttended, pct: wTotal ? Math.round((wAttended/wTotal)*100) : 100 },
-      monthlyStats: { attended: mAttended, total: mTotal, missed: mTotal - mAttended, pct: mTotal ? Math.round((mAttended/mTotal)*100) : 100 },
+      weeklyStats: { attended: wAttended, total: wTotal, missed: wTotal - wAttended, pct: wTotal ? Math.round((wAttended/wTotal)*100) : 0 },
+      monthlyStats: { attended: mAttended, total: mTotal, missed: mTotal - mAttended, pct: mTotal ? Math.round((mAttended/mTotal)*100) : 0 },
       weeklyChart: wChart,
     };
   }, [logs]);

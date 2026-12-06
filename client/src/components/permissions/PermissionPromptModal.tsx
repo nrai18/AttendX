@@ -189,7 +189,7 @@ export const PermissionPromptModal: React.FC<Props> = ({ isOpen, onClose }) => {
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             transition={{ type: "spring", stiffness: 320, damping: 28 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-white/88 dark:bg-[#0d0e11]/90 backdrop-blur-2xl border border-slate-900/10 dark:border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+            className="w-full max-w-md rounded-3xl bg-white/88 dark:bg-[#0d0e11]/90 backdrop-blur-2xl border border-slate-900/10 dark:border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))]"
           >
             {/* Header */}
             <div className="p-5 pb-4 border-b border-slate-900/10 dark:border-white/10 flex items-start justify-between gap-3">
@@ -234,7 +234,7 @@ export const PermissionPromptModal: React.FC<Props> = ({ isOpen, onClose }) => {
             </div>
 
             {/* Permission List */}
-            <div className="p-4 sm:p-5 space-y-2.5 overflow-y-auto">
+            <div className="p-4 sm:p-5 space-y-2.5 flex-1 min-h-0 overflow-y-auto">
               {PERMISSION_ITEMS.map((item) => {
                 const granted = snapshot[item.key];
                 const Icon = item.icon;

@@ -24,6 +24,50 @@ export class AttendanceService {
     return `${adj.getUTCFullYear()}-${pad(adj.getUTCMonth() + 1)}-${pad(adj.getUTCDate())}`;
   }
 
+  /**
+   * Filters timetable slots for a given IST date key without letting a single
+   * soft-deleted/merged slot suppress unrelated sibling active slots on the same day.
+   */
+  private static filterSlotsForDate<T extends { dayOfWeek?: number; validFrom: Date | string; validUntil: Date | string | null }>(
+    allSlots: T[],
+    targetDateKey: string,
+    options?: {
+      isSlotArchivedTodayWithoutAttendance?: (slot: T) => boolean;
+    }
+  ): T[] {
+    const dayReplacementWatermarks = new Map<number, number>();
+    for (const s of allSlots) {
+      if (!s.validUntil) continue;
+      if (options?.isSlotArchivedTodayWithoutAttendance?.(s)) continue;
+      const fromKey = AttendanceService.toDbLocalIso(s.validFrom);
+      const untilKey = AttendanceService.toDbLocalIso(s.validUntil);
+      if (fromKey <= targetDateKey && untilKey >= targetDateKey && typeof s.dayOfWeek === "number") {
+        const untilMs = new Date(s.validUntil).getTime();
+        const prev = dayReplacementWatermarks.get(s.dayOfWeek) ?? -1;
+        if (untilMs > prev) dayReplacementWatermarks.set(s.dayOfWeek, untilMs);
+      }
+    }
+
+    return allSlots.filter((s) => {
+      const fromKey = s.validFrom ? AttendanceService.toDbLocalIso(s.validFrom) : "0000-00-00";
+      if (fromKey > targetDateKey) return false;
+      if (s.validUntil) {
+        const untilKey = AttendanceService.toDbLocalIso(s.validUntil);
+        return untilKey >= targetDateKey;
+      }
+      if (typeof s.dayOfWeek === "number") {
+        const archivedWatermarkMs = dayReplacementWatermarks.get(s.dayOfWeek);
+        if (archivedWatermarkMs !== undefined) {
+          const fromMs = new Date(s.validFrom).getTime();
+          if (fromMs >= archivedWatermarkMs) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+  }
+
   public static inferSlotTypeFromSubject(sub?: { name?: string | null; code?: string | null } | null): "Practical" | "Lecture" {
     const code = String(sub?.code || "").trim();
     const name = String(sub?.name || "").trim();
@@ -218,25 +262,15 @@ export class AttendanceService {
       }
 
       const allDaySlots = isPastTeachingDay ? [] : allDaySlotsRaw;
+      const nowTime = new Date();
+      const isTargetToday = targetDateKey === AttendanceService.toDbLocalIso(nowTime);
 
-      const hasArchivedSlotsOnDate = allDaySlots.some(s => {
-        if (!s.validUntil) return false;
-        const fromKey = (s.validFrom instanceof Date ? s.validFrom : new Date(s.validFrom)).toISOString().slice(0, 10);
-        const untilKey = (s.validUntil instanceof Date ? s.validUntil : new Date(s.validUntil)).toISOString().slice(0, 10);
-        return fromKey <= targetDateKey && untilKey >= targetDateKey;
-      });
-
-      const rawRegularSlots = allDaySlots.filter(s => {
-        if (s.validUntil) {
-          const untilDateKey = (s.validUntil instanceof Date ? s.validUntil : new Date(s.validUntil)).toISOString().slice(0, 10);
-          if (untilDateKey < targetDateKey) return false;
-          const fromDateKey = (s.validFrom instanceof Date ? s.validFrom : new Date(s.validFrom)).toISOString().slice(0, 10);
-          if (fromDateKey > targetDateKey) return false;
-        } else if (hasArchivedSlotsOnDate) {
-          // If an archived timetable was active on targetDateKey, skip newer active slots
-          return false;
-        }
-        return true;
+      const rawRegularSlots = AttendanceService.filterSlotsForDate(allDaySlots, targetDateKey, {
+        isSlotArchivedTodayWithoutAttendance: (slot) =>
+          isTargetToday &&
+          !!slot.validUntil &&
+          new Date(slot.validUntil) <= nowTime &&
+          !attendanceRecords.some((a) => a.timetableSlotId === slot.id),
       });
 
     // Deduplicate regular slots by subjectId and time window to prevent showing duplicates on the transition day
@@ -255,10 +289,6 @@ export class AttendanceService {
 
     // Map them together
     const agenda: any[] = [];
-    const nowTime = new Date();
-    const isTargetToday = targetDate.getUTCFullYear() === nowTime.getUTCFullYear() &&
-                          targetDate.getUTCMonth() === nowTime.getUTCMonth() &&
-                          targetDate.getUTCDate() === nowTime.getUTCDate();
 
     // Add regular slots, replacing them if they have an override (rescheduled/holiday)
     for (const slot of regularSlots) {
@@ -280,6 +310,7 @@ export class AttendanceService {
         agenda.push({
           id: relatedOverride.id,
           type: "override",
+          originalSlotId: relatedOverride.originalSlotId || slot.id,
           subject: relatedOverride.subject || slot.subject,
           startTime: relatedOverride.startTime || slot.startTime,
           endTime: relatedOverride.endTime || slot.endTime,
@@ -482,10 +513,32 @@ export class AttendanceService {
     const targetDateEnd = new Date(targetDate.getTime() + 14 * 3600 * 1000);
     const targetDateKey = data.date;
     
-    // Check if record exists
+    // Validate optional timetableSlotId / overrideId ownership before creating or updating
+    if (data.timetableSlotId) {
+      const ownsSlot = await prisma.timetableSlot.findFirst({
+        where: { id: data.timetableSlotId, semester: { userId } },
+        select: { id: true },
+      });
+      if (!ownsSlot) {
+        throw new Error("Forbidden: Timetable slot does not belong to user");
+      }
+    }
+    if (data.overrideId) {
+      const ownsOverride = await prisma.timetableOverride.findFirst({
+        where: { id: data.overrideId, semester: { userId } },
+        select: { id: true },
+      });
+      if (!ownsOverride) {
+        throw new Error("Forbidden: Timetable override does not belong to user");
+      }
+    }
+
+    // Check if record exists (strictly scoped to userId)
     let existing: any = null;
     if (data.attendanceId && !data.attendanceId.startsWith("extra-") && !data.attendanceId.startsWith("today-") && !data.attendanceId.startsWith("unmarked-")) {
-      existing = await prisma.attendance.findUnique({ where: { id: data.attendanceId } });
+      existing = await prisma.attendance.findFirst({
+        where: { id: data.attendanceId, userId, subjectId: data.subjectId },
+      });
     }
     if (!existing) {
       const candidates = await prisma.attendance.findMany({
@@ -620,7 +673,7 @@ export class AttendanceService {
     const targetDateKey = data.date;
     const dayOfWeek = targetDate.getUTCDay() === 0 ? 6 : targetDate.getUTCDay() - 1; // 0=Mon, 6=Sun in our db
 
-    // 1. Get active semester if not provided
+    // 1. Get active semester if not provided, or verify ownership if provided
     let semesterId = data.semesterId;
     if (!semesterId) {
       const activeSem = await prisma.semester.findFirst({
@@ -628,6 +681,14 @@ export class AttendanceService {
         select: { id: true },
       });
       semesterId = activeSem?.id;
+    } else {
+      const ownsSem = await prisma.semester.findFirst({
+        where: { id: semesterId, userId },
+        select: { id: true },
+      });
+      if (!ownsSem) {
+        throw new Error("Forbidden: Semester does not belong to user");
+      }
     }
 
     // 2. Undo / Clear: delete all attendance records on this date for this user
@@ -653,21 +714,17 @@ export class AttendanceService {
     }
 
     // 3. Status is "present", "absent", or "off"
-    // Fetch all timetable slots for this day of week that are active on targetDate
-    const slots = semesterId
+    // Fetch all timetable slots for this day of week and filter by IST date window consistently with getTodayAgenda
+    const allDaySlotsRaw = semesterId
       ? await prisma.timetableSlot.findMany({
           where: {
             semesterId,
             dayOfWeek,
-            validFrom: { lte: targetDate },
-            OR: [
-              { validUntil: null },
-              { validUntil: { gt: targetDate } },
-            ],
           },
           include: { subject: true },
         })
       : [];
+    const slots = AttendanceService.filterSlotsForDate(allDaySlotsRaw, targetDateKey);
 
     // Fetch overrides for this specific date (extra classes, reschedules, etc.)
     const overrides = semesterId
@@ -786,7 +843,7 @@ export class AttendanceService {
     for (const record of existingAttendance) {
       const handled = (record.timetableSlotId && processedKeys.has(`slot:${record.timetableSlotId}`)) ||
                       (record.overrideId && processedKeys.has(`override:${record.overrideId}`));
-      if (!handled) {
+      if (!handledExistingIds.has(record.id) && !handled) {
         const updated = await prisma.attendance.update({
           where: { id: record.id },
           data: {
@@ -881,6 +938,8 @@ export class AttendanceService {
       if (total === 0) statusText = "No classes recorded yet";
       else if (100 * attended >= target * total) {
         statusText = canMiss > 0 ? `can miss ${canMiss} lecture${canMiss > 1 ? "s" : ""}` : "can't miss the next lecture";
+      } else if (target >= 100) {
+        statusText = "100% target cannot be recovered from prior misses";
       } else {
         statusText = `need to attend ${needAttend} lecture${needAttend > 1 ? "s" : ""}`;
       }
@@ -949,22 +1008,18 @@ export class AttendanceService {
 
       // 2. Check if an archived timetable version was active on this specific date
       const archivedSlotsOnDate = archivedSlots.filter((s: any) => {
-        const fromKey = s.validFrom
-          ? (s.validFrom instanceof Date ? s.validFrom : new Date(s.validFrom)).toISOString().slice(0, 10)
-          : "0000-00-00";
-        const untilKey = (s.validUntil instanceof Date ? s.validUntil : new Date(s.validUntil)).toISOString().slice(0, 10);
+        const fromKey = s.validFrom ? AttendanceService.toDbLocalIso(s.validFrom) : "0000-00-00";
+        const untilKey = AttendanceService.toDbLocalIso(s.validUntil);
         return fromKey <= dateKey && untilKey >= dateKey;
       });
       const hasArchivedVersionOnDate = archivedSlotsOnDate.length > 0;
 
       // 3. Select the authoritative timetable version for dateKey:
-      // If an archived timetable governed this date, inspect archived slots;
-      // otherwise, inspect the active timetable (or fallback to any semester slot on that day)
       const applicableSlots = hasArchivedVersionOnDate ? archivedSlotsOnDate : activeSlots;
       const scheduledSlotsOnDay = applicableSlots.filter((s: any) => s.dayOfWeek === attDayOfWeek);
       const anyScheduledSlotOnDay = scheduledSlotsOnDay.length > 0
         ? scheduledSlotsOnDay
-        : subSlots.filter((s: any) => s.dayOfWeek === attDayOfWeek);
+        : (applicableSlots.length === 0 ? subSlots.filter((s: any) => s.dayOfWeek === attDayOfWeek) : []);
 
       // 4. Resolve isExtraClass according to priority hierarchy:
       if (att.overrideId) {
@@ -1202,7 +1257,7 @@ export class AttendanceService {
     let maxRemainingClasses = 0;
     const futureBreakdown: any[] = [];
     const ONE_DAY_MS = 86400000;
-    const endUTC = Date.UTC(actualEndDate.getFullYear(), actualEndDate.getMonth(), actualEndDate.getDate());
+    const endUTC = AttendanceService.getDbDateUtc(actualEndDate);
 
     if (tomorrowUTC <= endUTC) {
       for (let dUTC = tomorrowUTC; dUTC <= endUTC; dUTC += ONE_DAY_MS) {
@@ -1288,8 +1343,11 @@ export class AttendanceService {
     ]);
     const activeSemester =
       semesterId && cachedActiveSem?.id !== semesterId
-        ? await prisma.semester.findUnique({ where: { id: semesterId } })
+        ? await prisma.semester.findFirst({ where: { id: semesterId, userId } })
         : cachedActiveSem;
+    if (semesterId && !activeSemester) {
+      throw new Error("Forbidden: Semester does not belong to user");
+    }
     
     const globalTarget = user?.targetAttendance || 75;
     const targetSemesterId = activeSemester?.id || semesterId;
@@ -1337,8 +1395,8 @@ export class AttendanceService {
         : Promise.resolve([])
     ]);
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const todayIstStr = AttendanceService.toDbLocalIso(new Date());
+    const today = new Date(`${todayIstStr}T00:00:00.000Z`);
 
     const holidayDateMap = AttendanceService._buildHolidayDateMap(allEvents);
 
@@ -1360,11 +1418,11 @@ export class AttendanceService {
       let needAttend = 0;
 
       if (expectedTotal > 0) {
-        canMiss = effTarget > 0 ? Math.floor((attended - (effTarget / 100) * total) / (effTarget / 100)) : 0;
+        canMiss = effTarget > 0 ? Math.floor((100 * attended - effTarget * total) / effTarget) : 0;
         if (canMiss < 0) {
           canMiss = 0;
           needAttend = effTarget < 100
-            ? Math.ceil(((effTarget / 100) * total - attended) / (1 - (effTarget / 100)))
+            ? Math.ceil((effTarget * total - 100 * attended) / (100 - effTarget))
             : Math.max(0, total - attended);
         }
       }
@@ -1426,7 +1484,7 @@ export class AttendanceService {
       }
     });
 
-    if (!subject) return null;
+    if (!subject) throw new Error("Subject not found");
 
     let attendedClasses = 0;
     let missedClasses = 0;
@@ -1438,14 +1496,15 @@ export class AttendanceService {
     });
     const totalClasses = attendedClasses + missedClasses;
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const todayIstStr = AttendanceService.toDbLocalIso(new Date());
+    const today = new Date(`${todayIstStr}T00:00:00.000Z`);
     
     let allEvents: any[] = [];
     let allOverrides: any[] = [];
     if (subject.semester) {
        allEvents = await prisma.event.findMany({
-         where: { 
+         where: {
+           userId,
            OR: [
              { semesterId: subject.semester.id },
              { semesterId: null }
@@ -1632,31 +1691,11 @@ export class AttendanceService {
       const isBeforeSemester = dStart < semStartDate;
       const isPastTeachingDay = (lastTeachingDateEnd && dEnd > lastTeachingDateEnd) || dEnd > semEndDate;
 
-      const toUtcDateKey = (dt: Date | string) =>
-        (dt instanceof Date ? dt : new Date(dt)).toISOString().slice(0, 10);
-
-      const hasArchivedSlotsOnDate = regularSlots.some((s) => {
-        if (!s.validUntil) return false;
-        const fromKey = s.validFrom ? toUtcDateKey(s.validFrom) : "0000-00-00";
-        const untilKey = toUtcDateKey(s.validUntil);
-        return fromKey <= dateKey && untilKey >= dateKey;
-      });
-
+      const dayMatches = regularSlots.filter((s) => s.dayOfWeek === dbDayOfWeek);
       const rawDaySlots =
         isPastTeachingDay || isBeforeSemester || isGlobalOff
           ? []
-          : regularSlots.filter((s) => {
-              if (s.dayOfWeek !== dbDayOfWeek) return false;
-              const fromDateKey = s.validFrom ? toUtcDateKey(s.validFrom) : "0000-00-00";
-              if (fromDateKey > dateKey) return false; // Not active yet on this calendar date
-              if (s.validUntil) {
-                const untilDateKey = toUtcDateKey(s.validUntil);
-                if (untilDateKey < dateKey) return false; // Already archived before this calendar date began
-              } else if (hasArchivedSlotsOnDate) {
-                return false; // Block newer active timetable slots from leaking into archived timetable dates
-              }
-              return true;
-            });
+          : AttendanceService.filterSlotsForDate(dayMatches, dateKey);
 
       // Deduplicate overlapping daySlots (old vs new timetable on transition day) by subjectId and time window
       const daySlots = [];

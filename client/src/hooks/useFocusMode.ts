@@ -15,7 +15,8 @@ export function useFocusMode(userId: string | null) {
     const ws = new WebSocket(wsUrl);
 
     ws.onmessage = async (event) => {
-      const data = JSON.parse(event.data);
+      let data: any;
+      try { data = JSON.parse(event.data); } catch { return; }
       if (data.type === 'FOCUS_MODE_ON') {
         setIsMuted(true);
         // await VolumeControl.setVolume({ volume: 0 }); // Mute device

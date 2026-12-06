@@ -104,7 +104,7 @@ export const Sidebar: React.FC = () => {
                 if (isActive && isClassrooms) {
                   return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 bg-neutral-900 text-white dark:bg-white dark:text-black shadow-md shadow-black/10 dark:shadow-white/10";
                 }
-                if (isActive && isReports) {
+                if (isActive && (isReports || isPredictive)) {
                   return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 bg-[#74313A] text-[#FDF8F5] shadow-md shadow-[#74313A]/20";
                 }
                 if (isActive && isSubjects) {

@@ -60,9 +60,10 @@ function applyPendingAssignmentQueue(serverList: Assignment[], queue: QueuedRequ
       result = result.map((a) => {
         if (a.id !== targetId) return a;
         const done = Boolean(a.completions && a.completions.length > 0);
+        const nextDone = typeof data.completed === "boolean" ? data.completed : !done;
         return {
           ...a,
-          completions: done ? [] : [{ id: "local", assignmentId: targetId }],
+          completions: nextDone ? [{ id: "local", assignmentId: targetId }] : [],
         };
       });
     }

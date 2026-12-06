@@ -3,6 +3,7 @@ import { UserService } from "../services/user.service";
 import { AuthenticatedRequest } from "../middleware/authenticate";
 import { CacheService } from "../services/cache.service";
 import { prisma } from "../lib/prisma";
+import { clearRefreshCookie } from "../utils/cookie";
 
 export class UserController { 
 
@@ -14,11 +15,7 @@ export class UserController {
       invalidateSessionCache(undefined, userId);
       await CacheService.invalidateUser(userId);
       // Ensure the refresh token cookie is cleared if they delete themselves
-      res.clearCookie("refreshToken", {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-      });
+      clearRefreshCookie(res);
       res.status(200).json({ message: "Account deleted permanently" });
     } catch (error: any) {
       res.status(500).json({ message: error.message || "Failed to delete account" });
@@ -46,12 +43,55 @@ export class UserController {
       if (rawUrl.startsWith("data:image/")) {
         return res.status(200).json({ dataUrl: rawUrl });
       }
-      if (!/^https?:\/\//i.test(rawUrl)) {
+      if (!/^https:\/\//i.test(rawUrl)) {
         return res.status(400).json({ message: "Unsupported avatar URL" });
       }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        return res.status(400).json({ message: "Invalid avatar URL" });
+      }
+      const host = parsedUrl.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|fe80:|fc00:|fd00:)/i.test(host)
+      ) {
+        return res.status(403).json({ message: "Forbidden avatar host" });
+      }
+      const dns = await import("dns/promises");
+      const net = await import("net");
+      const isPrivateIp = (ip: string): boolean => {
+        if (net.isIPv4(ip)) {
+          const [a, b] = ip.split(".").map(Number);
+          return (
+            a === 10 ||
+            a === 127 ||
+            a === 0 ||
+            (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168) ||
+            (a === 100 && b >= 64 && b <= 127)
+          );
+        }
+        const norm = ip.toLowerCase();
+        return norm === "::1" || norm === "::" || norm.startsWith("fe80:") || norm.startsWith("fc") || norm.startsWith("fd");
+      };
+      try {
+        const records = await dns.lookup(host, { all: true });
+        if (!records.length || records.some((r) => isPrivateIp(r.address))) {
+          return res.status(403).json({ message: "Forbidden avatar host" });
+        }
+      } catch {
+        return res.status(400).json({ message: "Could not resolve avatar host" });
+      }
 
-      const upstream = await fetch(rawUrl, {
+      const upstream = await fetch(parsedUrl.toString(), {
         headers: { "User-Agent": "AttendX-Avatar-Cache/1.0" },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
       });
       if (!upstream.ok) {
         return res.status(502).json({ message: "Failed to fetch upstream avatar" });
@@ -275,10 +315,16 @@ export class UserController {
     try {
       const userId = req.user!.userId;
       const { subjectIds } = req.body;
-      if (!subjectIds || !Array.isArray(subjectIds) || subjectIds.length === 0) {
+      if (
+        !subjectIds ||
+        !Array.isArray(subjectIds) ||
+        subjectIds.length === 0 ||
+        !subjectIds.every((id) => typeof id === "string" && id.trim().length > 0)
+      ) {
         return res.status(400).json({ message: "Invalid or empty subjectIds array" });
       }
-      const result = await UserService.resetSubjectAttendance(userId, subjectIds);
+      const cleanIds = subjectIds.map((id: string) => id.trim());
+      const result = await UserService.resetSubjectAttendance(userId, cleanIds);
       await CacheService.invalidateUser(userId);
       res.status(200).json(result);
     } catch (error: any) {
@@ -338,11 +384,11 @@ export class UserController {
       
       // Safety check: Ensure we don't accidentally revoke the session tied to the user's current refresh cookie
       // This happens if a user logs in twice in different tabs, but clicks 'Terminate' using an older access token
-      const refreshToken = req.cookies.refreshToken;
-      if (refreshToken) {
+      const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
+      if (typeof refreshToken === "string" && refreshToken.trim()) {
          try {
            const { AuthService } = require("../services/auth.service");
-           const hashedRefresh = await AuthService.hashToken(refreshToken);
+           const hashedRefresh = await AuthService.hashToken(refreshToken.trim());
            const tokenRecord = await prisma.refreshToken.findUnique({ where: { token: hashedRefresh } });
            if (tokenRecord && tokenRecord.userId === userId) {
              sessionIdToKeep = tokenRecord.id;
@@ -350,7 +396,9 @@ export class UserController {
          } catch(e) {}
       }
 
-      if (!sessionIdToKeep) throw new Error("Current session missing");
+      if (!sessionIdToKeep) {
+        return res.status(400).json({ message: "Current session context missing. Please sign in again." });
+      }
       const result = await UserService.revokeAllOtherSessions(userId, sessionIdToKeep);
       const { invalidateSessionCache } = require("../middleware/authenticate");
       invalidateSessionCache(undefined, userId, sessionIdToKeep);

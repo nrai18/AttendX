@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useAuthStore } from "../stores/authStore";
+import { useAuthStore, getAuthEpoch } from "../stores/authStore";
 import { api } from "../lib/api";
 import { ensureLocalAvatarDataUrl } from "../utils/avatarCache";
 
@@ -10,6 +10,7 @@ export function useSilentRefresh() {
 
   useEffect(() => {
     let isMounted = true;
+    const startEpoch = getAuthEpoch();
 
     const syncUserProfile = async () => {
       if (!isAuthenticated) {
@@ -19,7 +20,12 @@ export function useSilentRefresh() {
 
       try {
         const res = await api.get("/users/me");
-        if (isMounted && res.data) {
+        if (
+          isMounted &&
+          getAuthEpoch() === startEpoch &&
+          useAuthStore.getState().isAuthenticated &&
+          res.data
+        ) {
           const currentUser = useAuthStore.getState().user;
           const mergedUser = {
             ...currentUser,

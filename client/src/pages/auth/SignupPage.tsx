@@ -82,11 +82,11 @@ export const SignupPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-50 flex items-center justify-center p-4 antialiased relative">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#050505] text-slate-900 dark:text-slate-50 flex items-center justify-center px-4 pt-[calc(4rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] antialiased relative">
       <Button 
         variant="ghost" 
         onClick={() => navigate("/")}
-        className="absolute top-4 left-4 md:top-8 md:left-8 flex items-center gap-2 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:text-slate-50 transition-all duration-300 active:scale-90 hover:gap-3 cursor-pointer z-20"
+        className="absolute top-[calc(1rem+env(safe-area-inset-top,0px))] left-4 md:top-8 md:left-8 flex items-center gap-2 text-slate-600 dark:text-slate-50/60 hover:text-slate-900 dark:hover:text-slate-50 transition-all duration-300 active:scale-90 hover:gap-3 cursor-pointer z-20"
       >
         <ArrowLeft className="w-4 h-4 transition-transform duration-300" />
         Back to Home
@@ -121,7 +121,7 @@ export const SignupPage: React.FC = () => {
             <Button 
               type="button" 
               variant="outline" 
-              className="w-full h-11 rounded-xl border-slate-300 dark:border-[#333333] hover:bg-slate-50 dark:bg-[#050505]/50 font-semibold text-slate-900 dark:text-slate-50 bg-transparent transition-all duration-300 relative overflow-hidden group"
+              className="w-full h-11 rounded-xl border-slate-300 dark:border-[#333333] hover:bg-slate-100 dark:hover:bg-[#050505]/50 font-semibold text-slate-900 dark:text-slate-50 bg-transparent transition-all duration-300 relative overflow-hidden group"
               onClick={handleGoogleLogin}
               disabled={loading}
             >

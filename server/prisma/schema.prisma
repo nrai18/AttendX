@@ -142,6 +142,7 @@ model User {
   hasUsedPeerSync         Boolean   @default(false)
   onboardingDismissed     Boolean   @default(false)
   hasTakenAppTour         Boolean   @default(false)
+  seenBannerIds           String[]  @default([])
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
   deletedAt        DateTime?

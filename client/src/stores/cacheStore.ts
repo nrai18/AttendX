@@ -247,8 +247,11 @@ export const useCacheStore = create<CacheState>()(
         }
 
         if (url.includes('/classrooms')) {
+          const isFeedOnlyMutation =
+            url.includes('/polls') ||
+            url.includes('/announcements');
           set((state) => ({
-            classrooms: null,
+            ...(isFeedOnlyMutation ? {} : { classrooms: null }),
             classroom_feeds: {},
             mutationVersion: (state.mutationVersion || 0) + 1,
           }));
@@ -306,7 +309,7 @@ export const useCacheStore = create<CacheState>()(
         if (!preservePreferences && typeof window !== 'undefined' && window.localStorage) {
           try {
             Object.keys(window.localStorage).forEach((k) => {
-              if (k.startsWith('attendx_wrap_v')) {
+              if (k.startsWith('attendx_wrap_v') || k.startsWith('attendx_wrap_cache_')) {
                 window.localStorage.removeItem(k);
               }
             });

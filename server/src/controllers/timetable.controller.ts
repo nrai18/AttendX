@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { normalizeTimeString } from "../utils/timeUtils";
 import { prisma } from "../lib/prisma";
 import { TimetableService } from "../services/timetable.service";
 import { DocumentService } from "../services/document.service";
@@ -104,10 +105,15 @@ export class TimetableController {
   }
 
   static async updateSlot(req: AuthenticatedRequest, res: Response) {
-    const slotId = String(req.params.id);
-    const slot = await TimetableService.updateSlot(req.user!.userId, slotId, req.body);
-    await CacheService.invalidateUser(req.user!.userId);
-    res.json(slot);
+    try {
+      const slotId = String(req.params.id);
+      const slot = await TimetableService.updateSlot(req.user!.userId, slotId, req.body);
+      await CacheService.invalidateUser(req.user!.userId);
+      res.json(slot);
+    } catch (error: any) {
+      const status = error?.status || (String(error?.message || "").includes("Forbidden") ? 403 : 400);
+      res.status(status).json({ error: error.message || "Failed to update slot" });
+    }
   }
 
 
@@ -178,14 +184,35 @@ export class TimetableController {
     if (!slotAId || !slotBId) {
       return res.status(400).json({ error: "Missing slotAId or slotBId" });
     }
-    // SEC-M03 FIX: Validate types to prevent NoSQL/MongoDB style object injection if the ORM allows it, or general bad input crashes
     if (typeof slotAId !== 'string' || typeof slotBId !== 'string') {
       return res.status(400).json({ error: "Invalid slot ID format" });
     }
-    
-    const result = await TimetableService.swapSlots(req.user!.userId, slotAId, slotBId);
-    await CacheService.invalidateUser(req.user!.userId);
-    res.json(result);
+    try {
+      const result = await TimetableService.swapSlots(req.user!.userId, slotAId, slotBId);
+      await CacheService.invalidateUser(req.user!.userId);
+      res.json(result);
+    } catch (error: any) {
+      const status = String(error?.message || "").includes("Forbidden") ? 403 : 400;
+      res.status(status).json({ error: error.message || "Failed to swap slots" });
+    }
+  }
+
+  static async mergeSlots(req: AuthenticatedRequest, res: Response) {
+    const { primarySlotId, secondarySlotId, slotType, room } = req.body;
+    if (!primarySlotId || !secondarySlotId || typeof primarySlotId !== "string" || typeof secondarySlotId !== "string") {
+      return res.status(400).json({ error: "primarySlotId and secondarySlotId are required strings" });
+    }
+    try {
+      const merged = await TimetableService.mergeSlots(req.user!.userId, primarySlotId, secondarySlotId, {
+        slotType,
+        room,
+      });
+      await CacheService.invalidateUser(req.user!.userId);
+      res.json(merged);
+    } catch (error: any) {
+      const status = String(error?.message || "").includes("Forbidden") ? 403 : 400;
+      res.status(status).json({ error: error.message || "Failed to merge timetable slots" });
+    }
   }
 
   static async deleteSlot(req: AuthenticatedRequest, res: Response) {
@@ -302,11 +329,16 @@ const mappedSchedules: any = {};
                     let slotType = (slot.type || slot.slotType || "lecture").toLowerCase();
                     if (slotType === "theory" || slotType === "l" || slotType === "(l)") slotType = "lecture";
                     if (slotType === "practical" || slotType === "lab" || slotType === "p" || slotType === "(p)") slotType = "practical";
+
+                    const startTime = normalizeTimeString(slot.startTime, "09:00");
+                    const endTime = normalizeTimeString(slot.endTime, "10:00");
                     
                     return {
                         ...slot,
                         code,
                         name,
+                        startTime,
+                        endTime,
                         type: slotType, // for frontend preview pill
                         slotType, // for backend db insertion
                         group: slot.group || slot.labGroup || "ALL",

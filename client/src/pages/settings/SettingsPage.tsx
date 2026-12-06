@@ -1224,15 +1224,19 @@ export const SettingsPage: React.FC = () => {
     setIsSaving(true);
     setSaveSuccess(false);
 
-    const numericTarget = Math.min(
-      100,
-      Math.max(1, Number(targetAttendance) || 75),
-    );
+    const rawTarget = Number(targetAttendance);
+    if (!Number.isFinite(rawTarget) || rawTarget < 1 || rawTarget > 100) {
+      toast.error("Target attendance must be between 1% and 100%.");
+      setIsSaving(false);
+      return;
+    }
+    const numericTarget = Math.round(rawTarget);
 
     try {
       const res = await api.patch("/users/me", {
         targetAttendance: numericTarget,
         theme,
+        resetSubjectTargets: true,
       });
       if (setUser) {
         setUser({
@@ -3480,7 +3484,7 @@ export const SettingsPage: React.FC = () => {
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.16, ease: "easeOut" }}
-                  className="theme-nova-green fixed inset-0 z-[100] flex items-center justify-center p-4 bg-white/60 dark:bg-black/80 backdrop-blur-md"
+                  className="theme-nova-green fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/60 dark:bg-black/80 backdrop-blur-md"
                 >
                   <motion.div
                     initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -3492,7 +3496,7 @@ export const SettingsPage: React.FC = () => {
                       stiffness: 380,
                       mass: 0.8,
                     }}
-                    className="bg-card border border-border/80 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5 will-change-transform"
+                    className="bg-card border border-border/80 rounded-3xl p-6 max-w-md w-full max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto shadow-2xl space-y-5 will-change-transform"
                   >
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-500 flex items-center justify-center">
@@ -3680,7 +3684,7 @@ export const SettingsPage: React.FC = () => {
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.16, ease: "easeOut" }}
-                className="theme-nova-green fixed inset-0 bg-white/60 dark:bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
+                className="theme-nova-green fixed inset-0 bg-white/60 dark:bg-black/60 backdrop-blur-sm z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]"
               >
                 <motion.div
                   initial={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -3692,7 +3696,7 @@ export const SettingsPage: React.FC = () => {
                     stiffness: 380,
                     mass: 0.8,
                   }}
-                  className="bg-white/40 dark:bg-black/60 backdrop-blur-3xl border-2 border-black dark:border-[#333333] rounded-none max-w-md w-full p-6 shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_0px_#222222] space-y-6 relative overflow-hidden will-change-transform"
+                  className="bg-white/40 dark:bg-black/60 backdrop-blur-3xl border-2 border-black dark:border-[#333333] rounded-none max-w-md w-full max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto p-6 shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_0px_#222222] space-y-6 relative will-change-transform"
                 >
                   <button
                     onClick={() => {

@@ -87,7 +87,7 @@ const getStatusMessage = (
 const StatBadge: React.FC<{ stat: SubjectStat }> = ({ stat }) => {
   const rawPct = Number(stat.percentage);
   const pct = isNaN(rawPct) ? 0 : Math.round(rawPct * 10) / 10;
-  const target = Number(stat.target) || 75;
+  const target = Number(stat.target ?? 75);
   const isGood = pct >= target;
   const isWarning = pct >= target && (stat.canMiss ?? 0) === 0;
 
@@ -1564,9 +1564,25 @@ export const SubjectsPage = () => {
           });
         }
         if (cache.subject_logs) {
-          const nextLogsCache = { ...cache.subject_logs };
+          const nextLogsCache: Record<string, any> = { ...cache.subject_logs };
           delete nextLogsCache[id];
+          for (const aggKey of ["all", "overall"] as const) {
+            const agg = nextLogsCache[aggKey];
+            if (agg && typeof agg === "object") {
+              nextLogsCache[aggKey] = {
+                ...agg,
+                logs: Array.isArray(agg.logs) ? agg.logs.filter((l: any) => l.subjectId !== id) : agg.logs,
+                subjects: Array.isArray(agg.subjects) ? agg.subjects.filter((s: any) => s.id !== id) : agg.subjects,
+              };
+            }
+          }
           cache.setCache("subject_logs", nextLogsCache);
+        }
+        if (Array.isArray(cache.all_logs)) {
+          cache.setCache(
+            "all_logs",
+            cache.all_logs.filter((l: any) => l.subjectId !== id),
+          );
         }
         if (cache.subjects_overview) {
           cache.setCache(
@@ -2009,7 +2025,7 @@ export const SubjectsPage = () => {
             </div>
             <button
               onClick={() => setIsCreateSemesterOpen(true)}
-              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-full text-xs font-bold transition-all shadow-lg shadow-indigo-600/30 shrink-0 cursor-pointer"
+              className="preserve-dark flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-full text-xs font-bold transition-all shadow-lg shadow-indigo-600/30 shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Create Semester</span>
@@ -2033,7 +2049,7 @@ export const SubjectsPage = () => {
             {!activeSemesterId ? (
               <button
                 onClick={() => setIsCreateSemesterOpen(true)}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition-all shadow-lg shadow-indigo-600/30 cursor-pointer"
+                className="preserve-dark inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition-all shadow-lg shadow-indigo-600/30 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Create Active Semester First
@@ -2169,7 +2185,7 @@ export const SubjectsPage = () => {
                         </div>
 
                         {/* Stats grid */}
-                        <div className="grid grid-cols-4 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                           {[
                             {
                               label: "Attended",

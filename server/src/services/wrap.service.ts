@@ -276,7 +276,7 @@ export class WrapService {
         return null;
       }
 
-      const [subjects, timetableSlots, events, logs, extraOverrides] = await Promise.all([
+      const [subjects, timetableSlots, events, logs, allSemesterOverrides] = await Promise.all([
         prisma.subject.findMany({ where: { userId, semesterId: semester.id } }),
         prisma.timetableSlot.findMany({
           where: { semesterId: semester.id },
@@ -296,11 +296,30 @@ export class WrapService {
           orderBy: [{ date: "asc" }, { markedAt: "asc" }],
         }),
         prisma.timetableOverride.findMany({
-          where: { semesterId: semester.id, overrideType: "extra_class" },
+          where: {
+            semesterId: semester.id,
+            overrideType: { in: ["extra_class", "cancelled", "holiday"] },
+          },
           include: { subject: { select: { id: true, name: true, code: true } } },
           orderBy: { date: "asc" },
         }),
       ]);
+      const extraOverrides = allSemesterOverrides.filter((o) => o.overrideType === "extra_class");
+      const cancelOverridesByDate = new Map<string, Set<string>>();
+      const holidayOverrideDates = new Set<string>();
+      for (const o of allSemesterOverrides) {
+        const oIso = toIsoDate(o.date);
+        if (o.overrideType === "holiday") {
+          holidayOverrideDates.add(oIso);
+        } else if (o.overrideType === "cancelled" && o.originalSlotId) {
+          let set = cancelOverridesByDate.get(oIso);
+          if (!set) {
+            set = new Set<string>();
+            cancelOverridesByDate.set(oIso, set);
+          }
+          set.add(o.originalSlotId);
+        }
+      }
 
       // Determine cutoff from Last Teaching Day / Last Working Day or semester.endDate
       const ltdEvent = events.find((e) => /last\s*(teaching|working)\s*day/i.test(e.title));
@@ -520,20 +539,35 @@ export class WrapService {
         }
       }
 
+      const slotById = new Map<string, any>();
+      for (const s of timetableSlots) slotById.set(s.id, s);
+
       let remainingClassesForecast = 0;
       const tomorrowTime = new Date(`${todayIso}T00:00:00Z`).getTime() + ONE_DAY_MS;
       const cutoffTime = new Date(`${cutoffIso}T00:00:00Z`).getTime();
       if (tomorrowTime <= cutoffTime && activeSlots.length > 0) {
         for (let t = tomorrowTime; t <= cutoffTime; t += ONE_DAY_MS) {
           const iso = new Date(t).toISOString().slice(0, 10);
-          if (offDates.has(iso)) continue;
+          if (offDates.has(iso) || holidayOverrideDates.has(iso)) continue;
           const jsDay = new Date(t).getUTCDay();
           const dbDay = jsDay === 0 ? 6 : jsDay - 1;
-          remainingClassesForecast += slotsByDayCount[dbDay] || 0;
+          const cancelledIds = cancelOverridesByDate.get(iso);
+          let dayScheduled = slotsByDayCount[dbDay] || 0;
           for (const [subId, arr] of subSlotsByDay.entries()) {
             const se = subMap.get(subId);
             if (se) se.remainingClasses += arr[dbDay] || 0;
           }
+          if (cancelledIds && cancelledIds.size > 0) {
+            for (const cid of cancelledIds) {
+              const slot = slotById.get(cid);
+              if (slot && !slot.validUntil && slot.dayOfWeek === dbDay) {
+                dayScheduled = Math.max(0, dayScheduled - 1);
+                const se = subMap.get(slot.subjectId);
+                if (se && se.remainingClasses > 0) se.remainingClasses--;
+              }
+            }
+          }
+          remainingClassesForecast += dayScheduled;
         }
       }
 
@@ -678,9 +712,10 @@ export class WrapService {
         const tScanEnd = new Date(`${scanEndIso}T00:00:00Z`).getTime();
         for (let t = tScanStart; t <= tScanEnd; t += ONE_DAY_MS) {
           const iso = new Date(t).toISOString().slice(0, 10);
-          if (offDates.has(iso)) continue;
+          if (offDates.has(iso) || holidayOverrideDates.has(iso)) continue;
           const jsDay = new Date(t).getUTCDay();
           const dbDay = jsDay === 0 ? 6 : jsDay - 1;
+          const cancelledOnIso = cancelOverridesByDate.get(iso);
           const hasArchivedOnIso = timetableSlots.some((s) => {
             if (!s.validUntil) return false;
             const vf = s.validFrom ? new Date(s.validFrom).toISOString().slice(0, 10) : "0000-00-00";
@@ -689,6 +724,7 @@ export class WrapService {
           });
           const rawOnDate = timetableSlots.filter((s) => {
             if (s.dayOfWeek !== dbDay) return false;
+            if (cancelledOnIso?.has(s.id)) return false;
             const vf = s.validFrom ? new Date(s.validFrom).toISOString().slice(0, 10) : "0000-00-00";
             if (vf > iso) return false;
             if (s.validUntil) {

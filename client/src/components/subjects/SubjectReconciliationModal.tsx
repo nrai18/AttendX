@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, Link2, X, ChevronRight, Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
@@ -117,7 +118,9 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
       let bestMatch: string | null = null;
       let highestScore = 0;
 
-      duplicates.forEach(dupSub => {
+      duplicates
+        .filter((dupSub) => dupSub.id !== targetSub.id)
+        .forEach((dupSub) => {
         const sourceName = dupSub.name.toLowerCase();
         const sourceCode = (dupSub.code || "").toLowerCase();
 
@@ -201,8 +204,10 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
             stats: (cache.subjects.stats || []).filter((s: any) => !mergedSourceSet.has(s.id)),
           });
         }
-        cache.setCache("subject_logs", null);
-        cache.setCache("calendar", null);
+        cache.setCache("subject_logs", {});
+        cache.setCache("all_logs", null);
+        cache.setCache("calendar", {});
+        cache.setCache("timetable", null);
         useAttendanceStore.getState().invalidateInFlightStats();
         await useAttendanceStore.getState().fetchStats(true);
         window.dispatchEvent(new Event("attendance-updated"));
@@ -212,30 +217,18 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
       onComplete();
     } catch (error: any) {
       console.error("Failed to merge subjects", error);
-      toast.error(error?.response?.data?.message || "Merge failed.");
+      toast.error(error?.response?.data?.error || error?.response?.data?.message || "Merge failed.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
   
-  // Anti-scroll lock
-  React.useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
+  if (!isOpen || typeof document === "undefined") return null;
 
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-card w-full max-w-2xl rounded-2xl shadow-2xl border border-border flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-200">
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-3 sm:px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/40 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="bg-card w-full max-w-2xl rounded-2xl shadow-2xl border border-border flex flex-col max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] animate-in zoom-in-95 duration-200 overflow-hidden">
         
         <div className="p-5 border-b border-border flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -252,7 +245,7 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-5 sm:p-6 min-h-0 overflow-y-auto flex-1 space-y-6">
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -328,6 +321,7 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

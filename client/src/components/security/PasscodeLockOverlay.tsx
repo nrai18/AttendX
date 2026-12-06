@@ -184,7 +184,7 @@ export const PasscodeLockOverlay: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label="AttendX Passcode Lock"
-      className="fixed inset-0 z-[9999] flex flex-col items-center justify-center p-4 sm:p-6 bg-slate-50 dark:bg-[#05080b] text-slate-900 dark:text-slate-100 select-none overflow-y-auto"
+      className="fixed inset-0 z-[9999] flex flex-col items-center justify-center px-4 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-slate-50 dark:bg-[#05080b] text-slate-900 dark:text-slate-100 select-none overflow-y-auto"
     >
       <style>{`
         @keyframes vaultShake {

@@ -241,25 +241,34 @@ export const PeerSyncModal = () => {
     }
   };
 
-  const handleConfirmSync = async () => {
+  const handleConfirmSync = async (signal?: AbortSignal) => {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
-      toast.error("Peer Sync requires an active internet connection to finalize import.");
-      return;
+      const err = new Error("Peer Sync requires an active internet connection to finalize import.");
+      toast.error(err.message);
+      throw err;
     }
     if (!reviewData || !activeSemesterId) return;
     setLoading(true);
     try {
-      const importRes = await api.post(`/timetable/import/${activeSemesterId}`, reviewData.payload, { timeout: 180000 });
+      const importRes = await api.post(`/timetable/import/${activeSemesterId}`, reviewData.payload, {
+        timeout: 180000,
+        signal,
+      });
       if (importRes?.data?._queued) {
         throw new Error("Peer Sync requires a live network connection.");
       }
       
-      // Invalidate all caches so that today, timetable, subjects, and stats update immediately
+      // Invalidate all caches cleanly using proper default store shapes
       const cacheState = useCacheStore.getState();
-      cacheState.setCache("today", null);
+      cacheState.setCache("today", {});
       cacheState.setCache("timetable", null);
-      cacheState.setCache("calendar", null);
-      cacheState.setCache("attendance", null);
+      cacheState.setCache("archived_timetables", null);
+      cacheState.setCache(`archived_timetables_${activeSemesterId}`, null);
+      cacheState.setCache("calendar", {});
+      cacheState.setCache("subjects", null);
+      cacheState.setCache("subjects_overview", null);
+      cacheState.setCache("subject_logs", {});
+      cacheState.setCache("all_logs", null);
       cacheState.setCache("semester", null);
       
       // Dispatch reactivity events across active pages
@@ -272,10 +281,9 @@ export const PeerSyncModal = () => {
       useAttendanceStore.getState().invalidateInFlightStats();
       useAttendanceStore.getState().fetchStats(true).catch(() => {});
 
-      // Fire push notification to the sender AFTER import succeeds (single, deduplicated).
-      // The _syncToken encodes sender identity + retriever avatar for the notification image.
+      // Fire push notification to the sender AFTER import succeeds (awaited so transfer code is retired cleanly).
       if (reviewData._syncToken) {
-        api.post("/transfer/confirm-sync", { _syncToken: reviewData._syncToken }).catch(function() {});
+        await api.post("/transfer/confirm-sync", { _syncToken: reviewData._syncToken }).catch(function() {});
       }
 
       SoundFX.playSnapPopSound();
@@ -288,10 +296,14 @@ export const PeerSyncModal = () => {
       setSyncError(null);
       navigate("/timetable");
     } catch (error: any) {
-      const msg = error.response?.data?.error || error.response?.data?.message || "Failed to import schedule.";
-      setSyncError(msg);
-      // FE-H08 FIX: Clear reviewData on failure to prevent duplicate import spamming
-      setReviewData(null);
+      const isCancelled = error?.name === "CanceledError" || error?.name === "AbortError" || signal?.aborted;
+      if (!isCancelled) {
+        const msg = error.response?.data?.error || error.response?.data?.message || error.message || "Failed to import schedule.";
+        setSyncError(msg);
+        // FE-H08 FIX: Clear reviewData on failure to prevent duplicate import spamming
+        setReviewData(null);
+      }
+      throw error;
     } finally {
       setLoading(false);
     }
@@ -356,7 +368,18 @@ export const PeerSyncModal = () => {
 
             {contextType !== "TIMETABLE_CALENDAR" && (
               <div>
-                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Date Range Filter</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider">Date Range Filter</label>
+                  {datePreset !== "Full Semester" && (
+                    <button
+                      type="button"
+                      onClick={() => setDatePreset("Full Semester")}
+                      className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                    >
+                      Reset to Full Semester
+                    </button>
+                  )}
+                </div>
                 <button
                   onClick={() => setShowDatePicker(true)}
                   className="w-full bg-muted border border-border rounded-lg p-3 text-sm text-left text-foreground focus:outline-none focus:border-primary hover:bg-muted-foreground/20 transition-colors flex justify-between items-center"
@@ -374,9 +397,10 @@ export const PeerSyncModal = () => {
                 <div className="bg-card dark:bg-[#0E0E12] rounded-3xl shadow-2xl border border-border max-w-[95vw] overflow-hidden">
                   <ScheduleDate
                     onApply={(range) => {
-                      if (range.start && range.end) {
+                      if (range.start) {
+                        const resolvedEnd = range.end || range.start;
                         setCustomStartDate(format(range.start, "yyyy-MM-dd"));
-                        setCustomEndDate(format(range.end, "yyyy-MM-dd"));
+                        setCustomEndDate(format(resolvedEnd, "yyyy-MM-dd"));
                         setDatePreset("Custom Range");
                       }
                       setShowDatePicker(false);
@@ -393,7 +417,7 @@ export const PeerSyncModal = () => {
             <div className="text-center py-4 mb-4 border-t border-border pt-6 animate-in fade-in zoom-in duration-300">
               <h2 className="text-xl font-semibold mb-2">App Code</h2>
               <p className="text-sm text-muted-foreground mb-6">Share this code to transfer your schedule</p>
-              <div className="text-5xl font-mono tracking-[0.3em] font-bold text-foreground mb-6">
+              <div className="text-3xl sm:text-5xl font-mono tracking-[0.18em] sm:tracking-[0.3em] font-bold text-foreground mb-6">
                 {activeCode.substring(0, 3)} {activeCode.substring(3, 6)}
               </div>
               <div className="w-full bg-muted-foreground/10 h-1.5 rounded-full overflow-hidden mb-4 relative">
@@ -437,7 +461,16 @@ export const PeerSyncModal = () => {
               <h3 className="text-lg font-semibold mb-4 text-center">Sync Preview</h3>
               <div className="flex flex-col items-center gap-3 mb-6 bg-muted/30 p-4 rounded-xl border border-border">
                 {reviewData.sender?.avatarUrl && (
-                  <img src={reviewData.sender.avatarUrl} alt="Sender Avatar" className="w-16 h-16 avatar-circle rounded-full object-cover border-2 border-primary/20" referrerPolicy="no-referrer" />
+                  <img
+                    src={reviewData.sender.avatarUrl}
+                    alt="Sender Avatar"
+                    className="w-16 h-16 avatar-circle rounded-full object-cover border-2 border-primary/20"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(reviewData.sender?.name || "U")}`;
+                    }}
+                  />
                 )}
                 <div className="text-center">
                   <p className="font-medium text-foreground">{reviewData.sender?.name || "Unknown User"}</p>

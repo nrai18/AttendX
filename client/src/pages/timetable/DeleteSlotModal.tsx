@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { Trash2, ShieldCheck, AlertCircle, Calendar, CalendarRange, X } from "lucide-react";
 import { formatTimeRange } from "../../utils/timeUtils";
 import { useScrollLock } from "../../hooks/useScrollLock";
@@ -45,7 +46,7 @@ export const DeleteSlotModal: React.FC<DeleteSlotModalProps> = ({
   const [preserveHistory, setPreserveHistory] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  if (!isOpen || slotsToDelete.length === 0) return null;
+  if (!isOpen || slotsToDelete.length === 0 || typeof document === "undefined") return null;
 
   const isSingle = slotsToDelete.length === 1;
   const singleSlot = slotsToDelete[0];
@@ -67,9 +68,9 @@ export const DeleteSlotModal: React.FC<DeleteSlotModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-card border border-border rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+  return createPortal(
+    <div className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="relative w-full max-w-md max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col bg-card border border-border rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="p-6 pb-4">
           <div className="flex items-start justify-between">
@@ -95,7 +96,7 @@ export const DeleteSlotModal: React.FC<DeleteSlotModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="px-6 py-2 space-y-4">
+        <div className="px-6 py-2 space-y-4 flex-1 min-h-0 overflow-y-auto">
           {/* Scope Selector */}
           <div className="space-y-2">
             <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -186,6 +187,7 @@ export const DeleteSlotModal: React.FC<DeleteSlotModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

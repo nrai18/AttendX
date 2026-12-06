@@ -242,7 +242,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   return createPortal(
     <AnimatePresence>
       {isOpen && (
-        <div className="theme-nova-green fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 touch-none">
+        <div className="theme-nova-green fixed inset-0 z-[115] flex items-end sm:items-center justify-center pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] px-0 sm:p-4 touch-none">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -256,7 +256,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 24, opacity: 0, scale: 0.97 }}
             transition={{ type: "spring", damping: 28, stiffness: 380, mass: 0.8 }}
-            className="w-full sm:max-w-lg bg-card text-card-foreground border border-border/80 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto relative z-10 pointer-events-auto will-change-transform overscroll-contain"
+            className="w-full sm:max-w-lg bg-card text-card-foreground border border-border/80 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto relative z-10 pointer-events-auto will-change-transform overscroll-contain"
           >
             {/* Header */}
             <div className="flex justify-between items-center px-4 sm:px-6 pt-5 sm:pt-6 pb-3 sm:pb-4">

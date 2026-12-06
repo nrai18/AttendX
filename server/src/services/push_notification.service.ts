@@ -270,17 +270,30 @@ export class PushNotificationService {
     if (!isFirebaseInitialized) return false;
 
     try {
-      const members = await prisma.classroomMember.findMany({
-        where: {
-          classroomId,
-          userId: { not: excludeUserId },
-        },
-        select: { userId: true },
-      });
+      const [members, classroom] = await Promise.all([
+        prisma.classroomMember.findMany({
+          where: {
+            classroomId,
+            userId: { not: excludeUserId },
+          },
+          select: { userId: true },
+        }),
+        prisma.classroom.findUnique({
+          where: { id: classroomId },
+          select: { deniedPosterIds: true },
+        }),
+      ]);
 
-      if (members.length === 0) return true;
+      const removedUserIds = new Set(
+        (classroom?.deniedPosterIds || [])
+          .filter((entry) => typeof entry === "string" && entry.startsWith("removed:"))
+          .map((entry) => entry.slice("removed:".length)),
+      );
+      const userIds = members
+        .map((m) => m.userId)
+        .filter((uid) => !removedUserIds.has(uid));
 
-      const userIds = members.map((m) => m.userId);
+      if (userIds.length === 0) return true;
 
       const sessions = await prisma.refreshToken.findMany({
         where: {

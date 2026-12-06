@@ -20,8 +20,8 @@
     "@elevenlabs/elevenlabs-js": "^2.70.0",
     "@google/genai": "^2.22.0",
     "@langchain/google-genai": "^2.2.0",
-    "@prisma/adapter-pg": "^7.9.1",
-    "@prisma/client": "^7.9.1",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "@types/multer": "^2.2.0",
     "@types/pg": "^8.20.0",
     "adm-zip": "^0.6.0",
@@ -38,7 +38,6 @@
     "firebase-admin": "^14.5.0",
     "geoip-lite": "^2.0.3",
     "google-auth-library": "^11.0.2",
-    "google-tts-api": "^2.0.2",
     "helmet": "^8.3.0",
     "ioredis": "^6.0.0",
     "jsonwebtoken": "^9.0.3",
@@ -57,7 +56,7 @@
     "typescript": "^5.7.3",
     "ua-parser-js": "^2.0.10",
     "uuid": "^14.0.2",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.8",
@@ -76,7 +75,16 @@
     "@types/pdf-parse": "^1.1.5",
     "@types/ua-parser-js": "^0.7.39",
     "@types/uuid": "^10.0.0",
-    "prisma": "^7.9.1",
+    "prisma": "^7.10.1",
     "vite": "^8.2.1"
+  },
+  "overrides": {
+    "effect": "^3.22.6",
+    "esbuild": "^0.28.2",
+    "glob@<=14.0.5": "^14.0.7",
+    "minimatch@<=10.2.4": "^10.2.6",
+    "minimatch@^11.0.0": "^11.0.10",
+    "qs": "^6.17.1",
+    "uuid@<11.1.1": "^11.1.1"
   }
 }
