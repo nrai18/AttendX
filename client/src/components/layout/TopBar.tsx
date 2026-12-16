@@ -169,7 +169,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {/* Right Side Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 max-w-[70%] overflow-x-auto no-scrollbar">
           {/* BitChord-style TopBar Split-Flap Replay Pill (semester ending only) */}
           {showReplayPill && (
             <ReplayYearPill
@@ -233,7 +233,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 SoundFX.playLogoutChimeSound();
                 lockNow();
               }}
-              className={`w-9 h-9 rounded-xl ${mutedTextColor} hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer active:scale-90 transition-transform`}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl shrink-0 ${mutedTextColor} hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer active:scale-90 transition-transform`}
               title="Lock AttendX"
               aria-label="Lock AttendX"
             >

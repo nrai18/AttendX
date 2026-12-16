@@ -15,6 +15,7 @@ export interface ProfileData {
   gender: string;
   birthday: string;
   avatarUrl: string;
+  autoTerminateMonths?: number | null;
   hasPassword?: boolean;
 }
 
@@ -280,6 +281,37 @@ export const EditProfile: React.FC<EditProfileProps> = ({ isOpen, onClose, initi
                         className="w-full px-4 py-3 rounded-2xl border-2 outline-none transition-all text-lg font-bold font-mono text-[#4A1711] dark:text-[#E6E1D6] bg-white/50 dark:bg-black/20 border-[#5A4A46]/20 dark:border-[#5A4A46]/50 focus:border-[#4A1711] dark:focus:border-[#E6E1D6]"
                       />
                     </div>
+                  </div>
+
+                  {/* Session Inactivity Auto-Logout */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold font-mono tracking-wide uppercase text-[#4A1711]/80 dark:text-[#E6E1D6]/80">
+                      Auto-Log Out Inactive Sessions
+                    </label>
+                    <div className="relative">
+                      <select
+                        name="autoTerminateMonths"
+                        value={formData.autoTerminateMonths ?? 0}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setFormData((prev) => ({
+                            ...prev,
+                            autoTerminateMonths: val === 0 ? null : val,
+                          }));
+                        }}
+                        className="w-full px-4 py-3 rounded-2xl border-2 appearance-none outline-none transition-all text-base font-mono bg-white/50 dark:bg-black/20 border-[#5A4A46]/20 dark:border-[#5A4A46]/50 focus:border-[#4A1711] dark:focus:border-[#E6E1D6]"
+                      >
+                        <option value={1}>1 month (Default)</option>
+                        <option value={3}>3 months</option>
+                        <option value={6}>6 months</option>
+                        <option value={12}>1 year</option>
+                        <option value={0}>Never</option>
+                      </select>
+                      <ChevronDown size={20} className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-foreground/40" />
+                    </div>
+                    <p className="text-[11px] font-mono text-[#4A1711]/65 dark:text-[#E6E1D6]/65 leading-snug">
+                      Inactive signed-in sessions are automatically logged out with an email alert after this window (default: 1 month). Your account stays intact.
+                    </p>
                   </div>
 
                   {/* Password Section */}

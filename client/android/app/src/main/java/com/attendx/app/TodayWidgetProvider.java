@@ -138,9 +138,17 @@ public class TodayWidgetProvider extends AppWidgetProvider {
                     if (holTitle == null || holTitle.trim().isEmpty()) {
                         holTitle = "Holiday / Institute Closed";
                     }
-                    views.setTextViewText(R.id.text_empty_emoji, "🌴");
+                    String holEmoji = prefs.getString("today_holiday_emoji", "🌴");
+                    if (holEmoji == null || holEmoji.trim().isEmpty()) {
+                        holEmoji = "🌴";
+                    }
+                    String holSubtitle = prefs.getString("today_holiday_subtitle", "Campus Closed • No impact on attendance");
+                    if (holSubtitle == null || holSubtitle.trim().isEmpty()) {
+                        holSubtitle = "Campus Closed • No impact on attendance";
+                    }
+                    views.setTextViewText(R.id.text_empty_emoji, holEmoji);
                     views.setTextViewText(R.id.text_empty_title, holTitle);
-                    views.setTextViewText(R.id.text_empty_subtitle, "Campus Closed • No impact on attendance");
+                    views.setTextViewText(R.id.text_empty_subtitle, holSubtitle);
                 } else {
                     views.setTextViewText(R.id.text_empty_emoji, "🎉");
                     views.setTextViewText(R.id.text_empty_title, "No Classes Scheduled Today");

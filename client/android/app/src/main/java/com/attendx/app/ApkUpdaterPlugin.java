@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @CapacitorPlugin(name = "ApkUpdater")
 public class ApkUpdaterPlugin extends Plugin {
@@ -36,6 +37,8 @@ public class ApkUpdaterPlugin extends Plugin {
     private static final String APK_DIR = "apk-updates";
     private final AtomicBoolean isDownloading = new AtomicBoolean(false);
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+    private final AtomicReference<HttpURLConnection> activeConnection = new AtomicReference<>(null);
+    private volatile Thread activeDownloadThread = null;
 
     @PluginMethod
     public void getAppInfo(PluginCall call) {
@@ -150,11 +153,28 @@ public class ApkUpdaterPlugin extends Plugin {
     public void downloadApk(PluginCall call) {
         String downloadUrl = call.getString("url");
         String expectedSha256 = call.getString("sha256");
-        String filename = call.getString("filename", "AttendX-update.apk");
+        String rawFilename = call.getString("filename", "AttendX-update.apk");
+        String baseName = rawFilename != null ? new File(rawFilename).getName().trim() : "";
+        if (baseName.isEmpty() || ".".equals(baseName) || "..".equals(baseName) || !baseName.matches("[A-Za-z0-9._-]+")) {
+            baseName = "AttendX-update.apk";
+        }
+        final String filename = baseName;
 
         if (downloadUrl == null || !downloadUrl.startsWith("https://")) {
             call.reject("Invalid download URL. HTTPS required.");
             return;
+        }
+
+        // If a cancel was just requested, give the closing worker thread up to 1.2s to finish cleanup before rejecting retry
+        if (isDownloading.get() && cancelRequested.get()) {
+            Thread prevThread = activeDownloadThread;
+            if (prevThread != null && prevThread.isAlive()) {
+                try {
+                    prevThread.join(1200);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
 
         if (!isDownloading.compareAndSet(false, true)) {
@@ -163,7 +183,7 @@ public class ApkUpdaterPlugin extends Plugin {
         }
         cancelRequested.set(false);
 
-        new Thread(() -> {
+        Thread worker = new Thread(() -> {
             File outputFile = null;
             HttpURLConnection conn = null;
             InputStream in = null;
@@ -185,11 +205,16 @@ public class ApkUpdaterPlugin extends Plugin {
                 }
 
                 outputFile = new File(dir, filename);
+                String dirCanonical = dir.getCanonicalPath() + File.separator;
+                if (!outputFile.getCanonicalPath().startsWith(dirCanonical)) {
+                    throw new Exception("Invalid target filename path.");
+                }
                 if (outputFile.exists()) {
                     outputFile.delete();
                 }
 
                 conn = openSecureConnection(downloadUrl, 0);
+                activeConnection.set(conn);
                 int status = conn.getResponseCode();
                 if (status != HttpURLConnection.HTTP_OK) {
                     throw new Exception("Server returned HTTP " + status);
@@ -282,9 +307,13 @@ public class ApkUpdaterPlugin extends Plugin {
                 if (conn != null) {
                     try { conn.disconnect(); } catch (Exception ignored) {}
                 }
+                activeConnection.set(null);
+                activeDownloadThread = null;
                 isDownloading.set(false);
             }
-        }).start();
+        });
+        activeDownloadThread = worker;
+        worker.start();
     }
 
     private HttpURLConnection openSecureConnection(String urlStr, int redirectCount) throws Exception {
@@ -344,7 +373,17 @@ public class ApkUpdaterPlugin extends Plugin {
     public void cancelDownload(PluginCall call) {
         if (isDownloading.get()) {
             cancelRequested.set(true);
-            call.resolve();
+            HttpURLConnection active = activeConnection.getAndSet(null);
+            Thread prevThread = activeDownloadThread;
+            new Thread(() -> {
+                if (active != null) {
+                    try { active.disconnect(); } catch (Exception ignored) {}
+                }
+                if (prevThread != null && prevThread.isAlive()) {
+                    try { prevThread.join(1200); } catch (InterruptedException ignored) {}
+                }
+                call.resolve();
+            }).start();
         } else {
             call.resolve();
         }

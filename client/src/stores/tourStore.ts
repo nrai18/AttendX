@@ -187,6 +187,45 @@ export const APP_TOUR_STEPS: TourStep[] = [
 const SEEN_TOUR_VERSION_KEY = "attendx_seen_tour_version";
 const SESSION_PROMPT_DISMISSED_KEY = "attendx_tour_prompt_dismissed_session";
 
+function getUserTourDoneKey(userId?: string | null): string | null {
+  return userId ? `attendx_app_tour_done_${userId}` : null;
+}
+
+export function hasLocallyCompletedAppTour(userId?: string | null): boolean {
+  try {
+    const key = getUserTourDoneKey(userId);
+    return Boolean(key && localStorage.getItem(key) === "1");
+  } catch {
+    return false;
+  }
+}
+
+function persistAppTourDone(isAutoMode = true): void {
+  try {
+    if (isAutoMode) {
+      sessionStorage.setItem(SESSION_PROMPT_DISMISSED_KEY, "1");
+    }
+    localStorage.setItem(SEEN_TOUR_VERSION_KEY, getCurrentAppVersion());
+    const authState = useAuthStore.getState();
+    const userKey = getUserTourDoneKey(authState.user?.id);
+    if (userKey) {
+      localStorage.setItem(userKey, "1");
+    }
+    if (authState.user && authState.user.hasTakenAppTour !== true) {
+      authState.setUser({ ...authState.user, hasTakenAppTour: true });
+    }
+    if (authState.isAuthenticated) {
+      api
+        .patch(
+          "/users/onboarding-status",
+          { hasTakenAppTour: true },
+          { silent: true, skipToast: true } as any,
+        )
+        .catch(() => {});
+    }
+  } catch {}
+}
+
 export function getCurrentAppVersion(): string {
   return String(pkg.version || localStorage.getItem("app_version") || "")
     .replace(/^v/i, "")
@@ -223,8 +262,9 @@ export const useTourStore = create<TourState>((set, get) => ({
       if (!queue.versionGateCleared || !queue.profileResolved) {
         return;
       }
-      // Prompt every new user AND any existing user who has never taken the app tour (Prisma: hasTakenAppTour === false)
-      if (userMeta?.hasTakenAppTour !== false) {
+      const userId = useAuthStore.getState().user?.id;
+      // Prompt only users who have never taken, skipped, or dismissed the app tour
+      if (userMeta?.hasTakenAppTour !== false || hasLocallyCompletedAppTour(userId)) {
         queue.markTourResolved(true);
         return;
       }
@@ -246,10 +286,8 @@ export const useTourStore = create<TourState>((set, get) => ({
   },
 
   dismissPrompt: () => {
-    try {
-      // Dismiss only for this browser session; keep hasTakenAppTour = false so we ask again next session
-      sessionStorage.setItem(SESSION_PROMPT_DISMISSED_KEY, "1");
-    } catch {}
+    // Mark tour as handled permanently so dismissing via button or X never re-prompts unnecessarily
+    persistAppTourDone(true);
     useOverlayQueueStore.getState().markTourResolved(true);
     set({ isEntryOpen: false, isTourActive: false, stepIndex: 0 });
   },
@@ -259,19 +297,7 @@ export const useTourStore = create<TourState>((set, get) => ({
       const queue = useOverlayQueueStore.getState();
       queue.markTourResolved(false);
       queue.claimOverlay("tour", { force: mode === "manual" });
-      const authState = useAuthStore.getState();
-      if (authState.user && authState.user.hasTakenAppTour !== true) {
-        authState.setUser({ ...authState.user, hasTakenAppTour: true });
-      }
-      if (authState.isAuthenticated) {
-        api
-          .patch(
-            "/users/onboarding-status",
-            { hasTakenAppTour: true },
-            { silent: true, skipToast: true } as any,
-          )
-          .catch(() => {});
-      }
+      persistAppTourDone(mode !== "manual");
     } catch {}
     set({ isEntryOpen: false, isTourActive: true, stepIndex: 0, mode });
   },
@@ -300,21 +326,8 @@ export const useTourStore = create<TourState>((set, get) => ({
 
   endTour: () => {
     try {
-      localStorage.setItem(SEEN_TOUR_VERSION_KEY, getCurrentAppVersion());
       window.dispatchEvent(new CustomEvent("tour-close-ai"));
-      const authState = useAuthStore.getState();
-      if (authState.user && authState.user.hasTakenAppTour !== true) {
-        authState.setUser({ ...authState.user, hasTakenAppTour: true });
-      }
-      if (authState.isAuthenticated) {
-        api
-          .patch(
-            "/users/onboarding-status",
-            { hasTakenAppTour: true },
-            { silent: true, skipToast: true } as any,
-          )
-          .catch(() => {});
-      }
+      persistAppTourDone(true);
     } catch {}
     useOverlayQueueStore.getState().markTourResolved(true);
     set({ isEntryOpen: false, isTourActive: false, stepIndex: 0 });

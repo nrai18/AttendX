@@ -934,34 +934,57 @@ export class TimetableService {
   }
 
 
-  static async processOcrImage(fileBuffer: Buffer, mimeType: string, fileName: string, semesterId: string, userId: string) {
+  static async processOcrImage(
+    fileBuffer: Buffer,
+    mimeType: string,
+    fileName: string,
+    semesterId: string,
+    userId: string,
+    customGuidelines?: string,
+  ) {
     let validMimeType = mimeType;
     if (!validMimeType || validMimeType === "application/octet-stream") {
       validMimeType = fileName.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png";
     }
 
-    // Fetch the target semester to guide the OCR and prevent it from parsing the entire university timetable
-    const targetSemester = await prisma.semester.findUnique({
-      where: { id: semesterId },
+    // Verify semester ownership & fetch target semester name to guide OCR
+    const targetSemester = await prisma.semester.findFirst({
+      where: { id: semesterId, userId },
       select: { name: true }
     });
-    const targetSemName = targetSemester?.name || "the user's semester";
+    if (!targetSemester) {
+      throw new Error("Forbidden: Unauthorized semester access");
+    }
+    const targetSemName = targetSemester.name || "the user's semester";
+
+    const sanitizedGuidelines = typeof customGuidelines === "string"
+      ? customGuidelines.replace(/[<>]/g, "").trim().slice(0, 800)
+      : "";
+
+    const guidelinesBlock = sanitizedGuidelines
+      ? `\n\nCOLLEGE FORMAT & GUIDELINE HINTS (apply strictly when interpreting labels, timings, sections, batches, or electives without altering the JSON schema):\n<COLLEGE_GUIDELINES>\n${sanitizedGuidelines}\n</COLLEGE_GUIDELINES>`
+      : "";
 
     try {
       const { AIManager } = require("../utils/ai_manager");
       
-      const prompt = `You are an expert academic timetable parser.
-Parse the attached timetable document/image.
-Extract the weekly class schedule, subjects, electives, rooms, sections, and practical lab batches. If the document covers multiple semesters, prioritize schedules matching "${targetSemName}" across relevant branches so output stays compact and fast; if it is a single-class sheet, extract its branch and semester cleanly.
+      const prompt = `You are an expert adaptive academic timetable parser.
+Parse the attached timetable document/image carefully. Institutions may update timetable templates, slot durations (e.g. 50m/55m/60m/90m/100m), course-code schemes, section rules, or lab-batch naming — always follow what is explicitly printed in the document plus any user-provided college guideline hints below.
+
+If the document covers multiple semesters/branches, prioritize schedules matching "${targetSemName}" across relevant branches so output stays compact and accurate; if it is a single-class sheet, extract its branch and semester cleanly.
 
 CRITICAL EXTRACTION RULES:
-  1. TIMING: Extract exact start/end times directly from the column headers.
-  2. TYPE: If a cell contains "(P)", "Lab", or "Practical", strictly set "type": "Practical". If it contains "(L)", "(T)", or "Lecture", set "type": "Theory".
-  3. GROUP: If a cell specifies a specific lab batch like "3ITA1", "G1", "Batch 1", map it to "G1". If it specifies "3ITA2", "G2", map it to "G2". If it is for both groups (e.g. "3ITA1/3ITA2", "G1/G2", or no group listed), set "group": "ALL".
-  4. DAY OF WEEK: Use exact 0-indexed integers. Monday=0, Tuesday=1, Wednesday=2, Thursday=3, Friday=4, Saturday=5, Sunday=6.
+  1. TIMING: Extract exact 24-hour "HH:MM" start and end times directly from the column headers or cell annotations (never hardcode assumed durations if headers show different times). Merge split consecutive cells of the exact same course/lab block if shown as one continuous lab session, or keep accurate individual start/end timestamps.
+  2. COURSE CODE & SUBJECT NAME: Always extract BOTH "code" AND full readable "name" if present in the grid or legend/course table (do NOT leave "name" blank if the legend or cell shows the full subject title!).
+  3. TYPE: If a cell contains "(P)", "Lab", "Workshop", or "Practical", set "type": "Practical". If it contains "(T)" or "Tutorial", set "type": "Tutorial". Otherwise set "type": "Theory".
+  4. SECTION vs LAB GROUP:
+     - Distinguish class sections ("A", "B", "Section A", etc.) from lab sub-groups/batches ("3ITA1", "G1", "Batch 1", "B1", etc.).
+     - If a cell specifies a lab batch like "3ITA1", "G1", "Batch 1", map "group": "G1". For "3ITA2", "G2", "Batch 2", map "group": "G2". For combined labs ("G1/G2", "Both", or unspecified), set "group": "ALL".
+     - Only set "section" to a non-"ALL" value (e.g. "A", "B") when the document or guidelines genuinely define sections for that class.
+  5. ELECTIVES: Detect parallel elective tracks scheduled in the same time slot or clearly tagged in the legend/grid (PE/OE/SE/SCMS/SEMS/DE) and set isElective/isProgramElective/isMinorElective appropriately.
+  6. DAY OF WEEK: Exact 0-indexed integers: Monday=0, Tuesday=1, Wednesday=2, Thursday=3, Friday=4, Saturday=5, Sunday=6.${guidelinesBlock}
 
-  
-  Return a JSON object containing:
+Return a valid JSON object matching this exact schema:
 {
   "detectedBranches": ["CSE", "IT", "ECE"],
   "detectedSemesters": ["Semester 1", "Semester 3"],
@@ -972,24 +995,25 @@ CRITICAL EXTRACTION RULES:
       "slots": [
         {
           "code": "CS201",
-            "name": "Data Structures",
-            "type": "Theory",
-            "dayOfWeek": 0,
-            "startTime": "09:00",
-            "endTime": "09:50",
-            "room": "Room 101",
-            "section": "A",
-            "group": "ALL",
-            "isElective": false,
-            "isProgramElective": false,
-            "isMinorElective": false
-          }
-        ]
-      }
-    ]
-  }
+          "name": "Data Structures",
+          "type": "Theory",
+          "dayOfWeek": 0,
+          "startTime": "09:00",
+          "endTime": "09:50",
+          "room": "Room 101",
+          "faculty": "Dr. Sharma",
+          "section": "ALL",
+          "group": "ALL",
+          "isElective": false,
+          "isProgramElective": false,
+          "isMinorElective": false
+        }
+      ]
+    }
+  ]
+}
 
-  Make sure to map the exact subject codes (e.g. SCMS301, CSSE301). Mark Program Electives with isProgramElective=true, and Minor/Open Electives with isMinorElective=true. Do not invent sections if they are not explicitly specified for a slot.`;
+Do not invent sections or slots that are not in the document or guidelines.`;
 
       const response = await AIManager.generateContent({
         model: "gemini-3.8-flash",
@@ -1041,9 +1065,10 @@ CRITICAL EXTRACTION RULES:
       ? selections.selectedElectives.map((c: string) => c.trim().toUpperCase())
       : [selections.programElectiveCode, selections.minorElectiveCode].filter(Boolean).map((c: string) => c.trim().toUpperCase());
 
-    // Archive existing active timetable slots up to the new start date
     const effectiveStart = startDateStr ? new Date(startDateStr) : new Date();
-    await this.archiveTimetable(userId, semesterId, effectiveStart.toISOString());
+    if (isNaN(effectiveStart.getTime())) {
+      throw new Error("Invalid effective start date");
+    }
 
     const colors = [
       "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899",
@@ -1081,19 +1106,23 @@ CRITICAL EXTRACTION RULES:
       return normSlot.includes(normUser);
     };
 
-    // Normalize raw slots before filtering
-    const normalizedRawSlots = (rawSlots || []).map(slot => {
+    // Normalize raw slots consistently whether coming from preview or rawSlots
+    const normalizeSlotEntry = (slot: any) => {
       let group = slot.group || "ALL";
-      let type = slot.type || "lecture";
+      let type = (slot.type || slot.slotType || "lecture").toLowerCase();
+      if (type === "theory" || type === "l" || type === "(l)") type = "lecture";
       let code = (slot.code || "").trim();
-      let room = (slot.room || "").trim();
-      let faculty = (slot.faculty || slot.teacher || slot.instructor || "").trim();
+      const name = (slot.name || slot.subjectName || "").trim();
+      const room = (slot.room || "").trim();
+      const faculty = (slot.faculty || slot.teacher || slot.instructor || "").trim();
 
       const combinedText = `${code} ${room} ${faculty} ${group}`.toUpperCase();
 
-      // Check practical/lab indicators
       if (
         type === "practical" ||
+        type === "lab" ||
+        type === "p" ||
+        type === "(p)" ||
         combinedText.includes("(P)") ||
         combinedText.includes(" LAB") ||
         combinedText.includes("LAB-") ||
@@ -1101,9 +1130,10 @@ CRITICAL EXTRACTION RULES:
         code.endsWith("_LAB")
       ) {
         type = "practical";
+      } else if (type === "t" || type === "(t)" || type === "tutorial") {
+        type = "tutorial";
       }
 
-      // Check group indicators
       if (
         combinedText.includes("G1/G2") ||
         combinedText.includes("G1 / G2") ||
@@ -1122,7 +1152,6 @@ CRITICAL EXTRACTION RULES:
         }
       }
 
-      // Clean subject code of (P), (L), (T), and group tags
       code = code
         .replace(/\s*\([LPT]\)/gi, "")
         .replace(/\s*\b(G1\/G2|G1|G2|B1|B2)\b/gi, "")
@@ -1132,7 +1161,6 @@ CRITICAL EXTRACTION RULES:
       let startTime = normalizeTimeString(slot.startTime, "09:00");
       let endTime = normalizeTimeString(slot.endTime, "10:00");
 
-      // Expand 50-minute practicals to standard 100-minute lab block
       if (type === "practical") {
         if (startTime === "14:00" && endTime === "14:50") endTime = "15:40";
         else if (startTime === "11:00" && endTime === "11:50") endTime = "12:40";
@@ -1142,6 +1170,7 @@ CRITICAL EXTRACTION RULES:
       return {
         ...slot,
         code,
+        name,
         group,
         type,
         startTime,
@@ -1149,7 +1178,9 @@ CRITICAL EXTRACTION RULES:
         room: room || null,
         faculty: faculty || null,
       };
-    });
+    };
+
+    const normalizedRawSlots = (rawSlots || []).map(normalizeSlotEntry);
 
     // Detect all elective codes present in the raw slots
       const allElectiveCodesSet = new Set<string>();
@@ -1198,154 +1229,200 @@ CRITICAL EXTRACTION RULES:
       return true;
     });
 
-    // If the client wizard already provided exact WYSIWYG previewed slots, honor them with 100% fidelity
-    const finalSlotsToSave = (Array.isArray(selections.filteredSlots) && selections.filteredSlots.length > 0)
-      ? selections.filteredSlots.map((s: any) => ({
-          ...s,
-          code: (s.code || "").trim(),
-          group: s.group || "ALL",
-          type: s.type || "lecture",
-          startTime: normalizeTimeString(s.startTime, "09:00"),
-          endTime: normalizeTimeString(s.endTime, "10:00"),
-          room: s.room || null,
-          faculty: s.faculty || null,
-        }))
+    // If the client wizard already provided explicit WYSIWYG previewed slots (even empty []), honor them with full normalization parity
+    const finalSlotsToSave = Array.isArray(selections.filteredSlots)
+      ? selections.filteredSlots.map(normalizeSlotEntry)
       : filteredSlots;
 
-    const subjectsMap = new Map<string, string>(); // code -> subjectId
-    const newSubjectIds = new Set<string>();
-    const timetableSubjectIds = new Set<string>();
-
-    // 1. Preload all existing subjects for this semester in ONE single query
-    const existingSemesterSubjects = await prisma.subject.findMany({
-      where: { semesterId, userId },
-    });
-    for (const sub of existingSemesterSubjects) {
-      if (sub.code) {
-        subjectsMap.set(sub.code, sub.id);
+    const { createdSlots, newSubjectIds: finalNewSubjectIds, existingSubjectIds } = await prisma.$transaction(async (tx) => {
+      const semSubjects = await tx.subject.findMany({
+        where: { userId, semesterId },
+        select: { id: true },
+      });
+      const semSubIds = semSubjects.map((s) => s.id);
+      if (semSubIds.length > 0) {
+        const now = new Date();
+        const archiveTime =
+          effectiveStart.getTime() > now.getTime()
+            ? (() => {
+                const d = new Date(effectiveStart.getTime() - 86400000);
+                d.setUTCHours(23, 59, 59, 999);
+                return d;
+              })()
+            : now;
+        await tx.timetableSlot.updateMany({
+          where: { semesterId, subjectId: { in: semSubIds }, validUntil: null },
+          data: { validUntil: archiveTime },
+        });
       }
-    }
 
-    // 2. Identify unique subjects needed and create/update as needed
-    for (const slot of finalSlotsToSave) {
-      const isLab = slot.type === "practical";
-      const cleanCode = slot.code.replace(/\s*\([LPT]\)/g, '').trim();
-      const actualCode = isLab ? `${cleanCode}_LAB` : cleanCode;
+      const subjectsMap = new Map<string, string>(); // code -> subjectId
+      const newSubjectIds = new Set<string>();
+      const timetableSubjectIds = new Set<string>();
 
-      const baseTitle = resolveSubjectName(cleanCode);
-      const actualTitle = isLab && !baseTitle.toLowerCase().includes("lab")
-        ? `${baseTitle} Lab`
-        : baseTitle;
-
-      let subjectId = subjectsMap.get(actualCode);
-      const facultyName = slot.faculty || slot.teacher || slot.instructor || null;
-
-      if (!subjectId) {
-        let subject = existingSemesterSubjects.find((s) => s.code === actualCode);
-        if (!subject) {
-          subject = await prisma.subject.create({
-            data: {
-              semesterId,
-              userId,
-              name: actualTitle,
-              code: actualCode,
-              faculty: facultyName,
-              credits: isLab ? 2 : 4,
-              colorHex: colors[colorIndex % colors.length],
-            }
-          });
-          newSubjectIds.add(subject.id);
-          colorIndex++;
-        } else {
-          const updateData: any = {};
-          if (subject.name !== actualTitle) updateData.name = actualTitle;
-          if (facultyName && !subject.faculty) updateData.faculty = facultyName;
-          if (Object.keys(updateData).length > 0) {
-            subject = await prisma.subject.update({
-              where: { id: subject.id },
-              data: updateData
-            });
-          }
+      // 1. Preload all existing subjects for this semester
+      const existingSemesterSubjects = await tx.subject.findMany({
+        where: { semesterId, userId },
+      });
+      for (const sub of existingSemesterSubjects) {
+        if (sub.code) {
+          subjectsMap.set(sub.code, sub.id);
         }
-        subjectId = subject.id;
-        subjectsMap.set(actualCode, subjectId);
       }
 
-      timetableSubjectIds.add(subjectId);
-    }
+      // 2. Identify unique subjects needed and create/update, preserving OCR-extracted course names for new/updated guidelines
+      for (const slot of finalSlotsToSave) {
+        const isLab = slot.type === "practical";
+        const cleanCode = slot.code.replace(/\s*\([LPT]\)/g, '').trim();
+        if (!cleanCode) continue;
+        const actualCode = isLab ? `${cleanCode}_LAB` : cleanCode;
 
-    // 3. Batch insert all timetable slots in a single lightning-fast database operation!
-    const slotsToInsert = finalSlotsToSave.map((slot: any) => {
-      const isLab = slot.type === "practical";
-      const cleanCode = slot.code.replace(/\s*\([LPT]\)/g, '').trim();
-      const actualCode = isLab ? `${cleanCode}_LAB` : cleanCode;
-      const subjectId = subjectsMap.get(actualCode)!;
+        const dictTitle = COURSE_CURRICULUM[cleanCode];
+        const extractedTitle = (slot.name || slot.subjectName || "").trim();
+        const hasReadableExtractedTitle =
+          Boolean(extractedTitle) &&
+          extractedTitle.toUpperCase() !== cleanCode.toUpperCase() &&
+          extractedTitle.toUpperCase() !== actualCode.toUpperCase();
+        const baseTitle = hasReadableExtractedTitle && (extractedTitle.length >= 6 || !dictTitle)
+          ? extractedTitle
+          : (dictTitle || resolveSubjectName(cleanCode) || cleanCode);
+        const actualTitle = isLab && !baseTitle.toLowerCase().includes("lab")
+          ? `${baseTitle} Lab`
+          : baseTitle;
+
+        let subjectId = subjectsMap.get(actualCode);
+        const facultyName = slot.faculty || slot.teacher || slot.instructor || null;
+
+        if (!subjectId) {
+          let subject = existingSemesterSubjects.find((s) => s.code === actualCode);
+          if (!subject) {
+            subject = await tx.subject.create({
+              data: {
+                semesterId,
+                userId,
+                name: actualTitle,
+                code: actualCode,
+                faculty: facultyName,
+                credits: isLab ? 2 : 4,
+                colorHex: colors[colorIndex % colors.length],
+              }
+            });
+            newSubjectIds.add(subject.id);
+            colorIndex++;
+          } else {
+            const updateData: any = {};
+            if (subject.name !== actualTitle && actualTitle !== actualCode) updateData.name = actualTitle;
+            if (facultyName && !subject.faculty) updateData.faculty = facultyName;
+            if (Object.keys(updateData).length > 0) {
+              subject = await tx.subject.update({
+                where: { id: subject.id },
+                data: updateData
+              });
+            }
+          }
+          subjectId = subject.id;
+          subjectsMap.set(actualCode, subjectId);
+        }
+
+        timetableSubjectIds.add(subjectId);
+      }
+
+      // 3. Batch insert all timetable slots atomically
+      const slotsToInsert = finalSlotsToSave
+        .map((slot: any) => {
+          const isLab = slot.type === "practical";
+          const cleanCode = slot.code.replace(/\s*\([LPT]\)/g, '').trim();
+          const actualCode = isLab ? `${cleanCode}_LAB` : cleanCode;
+          const subjectId = subjectsMap.get(actualCode);
+          if (!subjectId) return null;
+          return {
+            semesterId,
+            subjectId,
+            dayOfWeek: Number(slot.dayOfWeek),
+            startTime: normalizeTimeString(slot.startTime, "09:00"),
+            endTime: normalizeTimeString(slot.endTime, "10:00"),
+            room: slot.room || null,
+            slotType: slot.type || "lecture",
+            validFrom: effectiveStart,
+          };
+        })
+        .filter((s: any): s is NonNullable<typeof s> => Boolean(s));
+
+      if (slotsToInsert.length > 0) {
+        await tx.timetableSlot.createMany({
+          data: slotsToInsert,
+          skipDuplicates: true,
+        });
+      }
+
+      const txCreatedSlots = await tx.timetableSlot.findMany({
+        where: {
+          semesterId,
+          validFrom: effectiveStart,
+          validUntil: null,
+        },
+        include: { subject: true },
+      });
+
+      // Only delete truly orphan ghost subjects (zero attendance, slots, notes, assignments, exports, overrides) to avoid P2003
+      const allSemesterSubjects = await tx.subject.findMany({
+        where: { semesterId, userId },
+        select: {
+          id: true,
+          _count: {
+            select: {
+              attendance: true,
+              timetableSlots: true,
+              notes: true,
+              assignments: true,
+              exports: true,
+              overrides: true,
+            },
+          },
+        },
+      });
+
+      const ghostSubjectIds = allSemesterSubjects
+        .filter(
+          (s) =>
+            !timetableSubjectIds.has(s.id) &&
+            s._count.attendance === 0 &&
+            s._count.timetableSlots === 0 &&
+            s._count.notes === 0 &&
+            s._count.assignments === 0 &&
+            s._count.exports === 0 &&
+            s._count.overrides === 0,
+        )
+        .map((s) => s.id);
+
+      if (ghostSubjectIds.length > 0) {
+        await tx.subject.deleteMany({
+          where: { id: { in: ghostSubjectIds } },
+        });
+      }
+
+      const existingIds = allSemesterSubjects
+        .filter((s) => !timetableSubjectIds.has(s.id) && s._count.attendance > 0)
+        .map((s) => s.id);
+
+      const zeroAttendanceTimetableSubjects = allSemesterSubjects
+        .filter((s) => timetableSubjectIds.has(s.id) && s._count.attendance === 0)
+        .map((s) => s.id);
+
       return {
-        semesterId,
-        subjectId,
-        dayOfWeek: Number(slot.dayOfWeek),
-        startTime: normalizeTimeString(slot.startTime, "09:00"),
-        endTime: normalizeTimeString(slot.endTime, "10:00"),
-        room: slot.room || null,
-        slotType: slot.type || "lecture",
-        validFrom: effectiveStart,
+        createdSlots: txCreatedSlots,
+        newSubjectIds: Array.from(new Set([...Array.from(newSubjectIds), ...zeroAttendanceTimetableSubjects])),
+        existingSubjectIds: existingIds,
       };
     });
-
-    await prisma.timetableSlot.createMany({
-      data: slotsToInsert,
-    });
-
-    const createdSlots = await prisma.timetableSlot.findMany({
-      where: {
-        semesterId,
-        validFrom: effectiveStart,
-        validUntil: null,
-      },
-      include: { subject: true },
-    });
-
-    // Find existing subjects in the semester that were not part of this timetable
-    const allSemesterSubjects = await prisma.subject.findMany({
-      where: { semesterId, userId },
-      select: { 
-        id: true,
-        _count: {
-          select: { attendance: true }
-        }
-      }
-    });
-    
-    // An existing subject can be mapped if it's unused in the timetable and has records,
-    // OR it's used in the timetable but has NO records (meaning it's essentially new)
-    const ghostSubjectIds = allSemesterSubjects
-      .filter(s => !timetableSubjectIds.has(s.id) && s._count.attendance === 0)
-      .map(s => s.id);
-      
-    if (ghostSubjectIds.length > 0) {
-      await prisma.subject.deleteMany({
-        where: { id: { in: ghostSubjectIds } }
-      });
-    }
-
-    const existingSubjectIds = allSemesterSubjects
-      .filter(s => !timetableSubjectIds.has(s.id) && s._count.attendance > 0)
-      .map(s => s.id);
-
-    const zeroAttendanceTimetableSubjects = allSemesterSubjects
-      .filter(s => timetableSubjectIds.has(s.id) && s._count.attendance === 0)
-      .map(s => s.id);
-
-    // Merge genuinely new subjects with zero-attendance subjects
-    const finalNewSubjectIds = Array.from(new Set([...Array.from(newSubjectIds), ...zeroAttendanceTimetableSubjects]));
 
     // Invalidate onboarding status immediately
     CacheService.del(userId, "onboarding:status").catch(() => {});
 
-    return { 
-      slots: createdSlots, 
+    return {
+      slots: createdSlots,
       newSubjectIds: finalNewSubjectIds,
-      existingSubjectIds
+      existingSubjectIds,
     };
   }
 

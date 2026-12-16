@@ -184,7 +184,7 @@ export const PasscodeLockOverlay: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label="AttendX Passcode Lock"
-      className="fixed inset-0 z-[9999] flex flex-col items-center justify-center px-4 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-slate-50 dark:bg-[#05080b] text-slate-900 dark:text-slate-100 select-none overflow-y-auto"
+      className="fixed inset-0 z-[19000] flex flex-col items-center px-4 sm:px-6 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-slate-50 dark:bg-[#05080b] text-slate-900 dark:text-slate-100 select-none overflow-y-auto"
     >
       <style>{`
         @keyframes vaultShake {
@@ -210,7 +210,7 @@ export const PasscodeLockOverlay: React.FC = () => {
             : { opacity: 1, scale: 1, y: 0 }
         }
         transition={{ type: "spring", stiffness: 320, damping: 26 }}
-        className="relative z-10 w-full max-w-sm rounded-3xl border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-[#0d1319]/90 backdrop-blur-2xl shadow-2xl p-6 sm:p-7 flex flex-col items-center gap-4"
+        className="my-auto relative z-10 w-full max-w-sm rounded-3xl border border-slate-200/90 dark:border-white/15 bg-white/85 dark:bg-[#0d1319]/90 backdrop-blur-2xl shadow-2xl p-6 sm:p-7 flex flex-col items-center gap-4"
       >
         {/* Badge */}
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono font-bold uppercase tracking-wider">
@@ -301,7 +301,7 @@ export const PasscodeLockOverlay: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => logout()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  className="preserve-dark px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Sign Out</span>

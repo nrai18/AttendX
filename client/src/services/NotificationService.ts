@@ -8,12 +8,13 @@ import { useAttendanceStore } from '../stores/attendanceStore';
 import { useAssignmentStore } from '../stores/assignmentStore';
 import { useNotificationStore } from '../stores/notificationStore';
 import { useAuthStore, getAuthEpoch } from '../stores/authStore';
-import { useCacheStore } from '../stores/cacheStore';
+import { useCacheStore, type SummaryPauseReason } from '../stores/cacheStore';
 import { useOfflineStore } from '../stores/offlineStore';
 import { api } from '../lib/api';
 import { toast } from 'sonner';
 import { triggerDynamicHUD } from '../components/ui/dynamic-island-hud';
 import { addMinutes, setHours, setMinutes, startOfDay, addDays, isSameDay } from 'date-fns';
+import { getAcademicCalendarTemplate } from '../constants/calendarTemplates';
 
 // ─────────────────────────────────────────────────────────
 // NOTIFICATION ID BANDS (Rigid, Non-Overlapping Architecture)
@@ -22,6 +23,8 @@ export const PINNED_MUTE_NOTIF_ID = 7001;
 export { PERMISSION_WARNING_NOTIF_ID };
 export const ACADEMIC_UPDATES_START_ID = 8800;
 export const ACADEMIC_UPDATES_END_ID = 8899;
+export const NEXT_SEM_COMMENCE_BEFORE_ID = 8950;
+export const NEXT_SEM_COMMENCE_DAY_ID = 8951;
 export const ASSIGNMENT_REMINDERS_START_ID = 9000;
 export const ASSIGNMENT_REMINDERS_END_ID = 69999;
 export const HOLIDAY_NOTIF_START_ID = 70000;
@@ -265,7 +268,7 @@ export function getOffDayEventForDate(
       return { title: e.title || "Break", isExam: false };
     }
     if (
-      ["exam", "midsem", "endsem"].includes(typeLower) ||
+      ["exam", "midsem", "endsem", "lab_exam"].includes(typeLower) ||
       /\b(midsem|mid[\s-]?sem|midterm|mid[\s-]?term|endsem|end[\s-]?sem|exam)\b/i.test(
         lowerTitle,
       )
@@ -284,8 +287,9 @@ export function getInstructionalCutoffIso(
   for (const e of events || []) {
     const lowerTitle = (e?.title || "").toLowerCase();
     if (
-      lowerTitle.includes("last teaching day") ||
-      lowerTitle.includes("last working day")
+      /last\s*(teaching|working)\s*day|last\s*day\s*of\s*(?:teaching|classes)/i.test(
+        lowerTitle,
+      )
     ) {
       const raw = e.endDate || e.date;
       if (raw) {
@@ -302,8 +306,121 @@ export function getInstructionalCutoffIso(
   return ltdIso || semEndIso;
 }
 
+export type { SummaryPauseReason };
+
+export function getSemesterCommencementIso(
+  events: any[],
+  activeSemester?: any,
+): string | null {
+  let explicitCommenceIso: string | null = null;
+  for (const e of events || []) {
+    const t = String(e?.title || "").toLowerCase();
+    if (/next\s*semester\s*commencement/i.test(t)) continue;
+    if (/\b(commencement\s*of\s*classes|classes\s*commence)\b/i.test(t)) {
+      const raw = e?.date;
+      if (raw) {
+        const iso = formatLocalDate(parseLocalDate(raw));
+        if (!explicitCommenceIso || iso < explicitCommenceIso) {
+          explicitCommenceIso = iso;
+        }
+      }
+    }
+  }
+  if (explicitCommenceIso) return explicitCommenceIso;
+  if (activeSemester?.startDate) {
+    return formatLocalDate(parseLocalDate(activeSemester.startDate));
+  }
+  return null;
+}
+
+export function getSummaryPauseReason(params: {
+  events: any[];
+  activeSemester?: any;
+  slots?: any[] | null;
+  subjects?: any[] | null;
+  totalMarkedClasses?: number | null;
+  todayIso?: string;
+}): SummaryPauseReason | null {
+  const todayIso = params.todayIso || formatLocalDate(new Date());
+  const postExamCutoffIso = getPostExamCutoffIso(params.events || [], params.activeSemester);
+  if (postExamCutoffIso && todayIso > postExamCutoffIso) {
+    return "post_exam";
+  }
+
+  const commencementIso = getSemesterCommencementIso(params.events || [], params.activeSemester);
+  if (commencementIso && todayIso < commencementIso) {
+    return "pre_commencement";
+  }
+
+  if (Array.isArray(params.slots)) {
+    const activeSlots = params.slots.filter((s: any) => !s?.validUntil);
+    if (activeSlots.length === 0) {
+      return "no_timetable";
+    }
+  }
+
+  if (Array.isArray(params.subjects)) {
+    const subjectsTotal = params.subjects.reduce(
+      (sum: number, s: any) => sum + (Number(s?.total) || 0),
+      0,
+    );
+    const totalCount =
+      typeof params.totalMarkedClasses === "number"
+        ? Math.max(subjectsTotal, params.totalMarkedClasses)
+        : subjectsTotal;
+    if (totalCount === 0) {
+      return "no_attendance";
+    }
+  } else if (typeof params.totalMarkedClasses === "number" && params.totalMarkedClasses === 0) {
+    return "no_attendance";
+  }
+
+  return null;
+}
+
+export function getPostExamCutoffIso(
+  events: any[],
+  activeSemester?: any,
+): string | null {
+  let lastExamEndIso: string | null = null;
+  for (const e of events || []) {
+    const lowerTitle = String(e?.title || "").toLowerCase();
+    const typeLower = String(e?.type || e?.eventType || "").toLowerCase();
+    if (
+      /supplementary|midsem|mid[\s-]?sem|midterm|mid[\s-]?term|\bct\b|cycle\s*test/i.test(
+        lowerTitle,
+      )
+    ) {
+      continue;
+    }
+    const isFinalExam =
+      typeLower === "endsem" ||
+      typeLower === "lab_exam" ||
+      /\b(end\s*sem(?:ester)?(?:\s+(?:theory|lab|practical))?\s*(?:exam|examination|assessment)?|end\s*sem(?:ester)?\s*lab)\b/i.test(
+        lowerTitle,
+      );
+    if (!isFinalExam) continue;
+    const raw = e.endDate || e.date;
+    if (raw) {
+      const iso = formatLocalDate(parseLocalDate(raw));
+      if (!lastExamEndIso || iso > lastExamEndIso) lastExamEndIso = iso;
+    }
+  }
+
+  let semEndIso: string | null = null;
+  if (activeSemester?.endDate) {
+    semEndIso = formatLocalDate(parseLocalDate(activeSemester.endDate));
+  }
+  if (lastExamEndIso && semEndIso) {
+    return lastExamEndIso < semEndIso ? lastExamEndIso : semEndIso;
+  }
+  return lastExamEndIso || semEndIso;
+}
+
 export class NotificationService {
   private static readonly SYNCED_FCM_TOKEN_KEY = "attendx_synced_fcm_token";
+  private static readonly SYNCED_FCM_TS_KEY = "attendx_synced_fcm_ts";
+  private static readonly FCM_RESYNC_INTERVAL_MS = 12 * 60 * 60 * 1000; // Re-verify token with backend every 12h in case server unlinked it
   private static isInitialized = false;
   private static isSchedulingTimetable = false;
   private static hasQueuedTimetableRun = false;
@@ -388,10 +505,13 @@ export class NotificationService {
       try {
         if (useAuthStore.getState().isAuthenticated) {
           const lastSynced = localStorage.getItem(this.SYNCED_FCM_TOKEN_KEY);
-          if (lastSynced !== token.value) {
+          const lastSyncTs = Number(localStorage.getItem(this.SYNCED_FCM_TS_KEY) || 0);
+          const isStaleSync = !lastSyncTs || Date.now() - lastSyncTs > this.FCM_RESYNC_INTERVAL_MS;
+          if (lastSynced !== token.value || isStaleSync) {
             const res = await api.patch("/users/me", { fcmToken: token.value });
             if (!res?.data?._queued) {
               localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token.value);
+              localStorage.setItem(this.SYNCED_FCM_TS_KEY, String(Date.now()));
               console.log("[FCM] Successfully synced FCM token to backend.");
             }
           }
@@ -438,13 +558,16 @@ export class NotificationService {
         const title =
           notification.title || data.pushTitle || data.title || "Notification";
         const body = notification.body || data.pushBody || data.body || "";
-        const targetRoute =
-          data.route ||
-          data.url ||
-          (classroomId
-            ? `/classrooms/${classroomId}`
-            : type === "classroom_deleted"
-              ? "/classrooms"
+        const isDeletedClassroomPush =
+          type === "classroom_deleted" ||
+          type === "classroom_disbanded" ||
+          type === "classroom_removed";
+        const targetRoute = isDeletedClassroomPush
+          ? "/classrooms"
+          : data.route ||
+            data.url ||
+            (classroomId
+              ? `/classrooms/${classroomId}`
               : type === "semester_transition"
                 ? "/today?promptSemesterTransition=true"
                 : type === "birthday" || type === "peer_sync_redeemed"
@@ -598,13 +721,16 @@ export class NotificationService {
             (isClassroomPush ? data.id : "") ||
             "",
         );
-        const targetRoute =
-          data.route ||
-          data.url ||
-          (classroomId
-            ? `/classrooms/${classroomId}`
-            : type === "classroom_deleted"
-              ? "/classrooms"
+        const isDeletedClassroomPush =
+          type === "classroom_deleted" ||
+          type === "classroom_disbanded" ||
+          type === "classroom_removed";
+        const targetRoute = isDeletedClassroomPush
+          ? "/classrooms"
+          : data.route ||
+            data.url ||
+            (classroomId
+              ? `/classrooms/${classroomId}`
               : type === "semester_transition"
                 ? "/today?promptSemesterTransition=true"
                 : type === "birthday" || type === "peer_sync_redeemed"
@@ -763,11 +889,14 @@ export class NotificationService {
     if (token) {
       try {
         const lastSynced = localStorage.getItem(this.SYNCED_FCM_TOKEN_KEY);
-        if (!force && lastSynced === token) return;
+        const lastSyncTs = Number(localStorage.getItem(this.SYNCED_FCM_TS_KEY) || 0);
+        const isStaleSync = !lastSyncTs || Date.now() - lastSyncTs > this.FCM_RESYNC_INTERVAL_MS;
+        if (!force && lastSynced === token && !isStaleSync) return;
         const res = await api.patch("/users/me", { fcmToken: token });
         if (getAuthEpoch() !== startEpoch || !useAuthStore.getState().isAuthenticated) return;
         if (!res?.data?._queued) {
           localStorage.setItem(this.SYNCED_FCM_TOKEN_KEY, token);
+          localStorage.setItem(this.SYNCED_FCM_TS_KEY, String(Date.now()));
           console.log(
             "[FCM] Successfully synced FCM token to backend after login.",
           );
@@ -1187,14 +1316,22 @@ export class NotificationService {
       );
       if (stuckMute) {
         await checkAndReconcileRinger(PINNED_MUTE_NOTIF_ID);
+        let isMuteStillActive = false;
         try {
-          // @ts-ignore
-          if (LocalNotifications.removeDeliveredNotifications) {
-            await LocalNotifications.removeDeliveredNotifications({
-              notifications: [stuckMute],
-            });
-          }
-        } catch (e) {}
+          const { RingerMode } = await import("../lib/ringer");
+          const muteStatus = await RingerMode.isMuteSessionActive();
+          isMuteStillActive = Boolean(muteStatus?.active);
+        } catch {}
+        if (!isMuteStillActive) {
+          try {
+            // @ts-ignore
+            if (LocalNotifications.removeDeliveredNotifications) {
+              await LocalNotifications.removeDeliveredNotifications({
+                notifications: [stuckMute],
+              });
+            }
+          } catch (e) {}
+        }
       }
     } catch (e) {
       console.warn("Failed to clear stuck notifications", e);
@@ -1459,7 +1596,7 @@ export class NotificationService {
     }));
   }
 
-  private static async syncProactiveNotificationSources(
+  static async syncProactiveNotificationSources(
     force: boolean = false,
   ): Promise<void> {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -1592,7 +1729,7 @@ export class NotificationService {
           const rawStats = Array.isArray(statsSettled.value.data)
             ? statsSettled.value.data
             : statsSettled.value.data?.subjects || [];
-          if (Array.isArray(rawStats) && rawStats.length > 0) {
+          if (Array.isArray(rawStats)) {
             this.lastStatsSyncAt = Date.now();
             const curSubCache = useCacheStore.getState().subjects || {};
             useCacheStore.getState().setCache("subjects", {
@@ -1639,6 +1776,263 @@ export class NotificationService {
     }
   }
 
+  static resolveNextSemesterCommencementMeta(
+    allEvents: any[],
+    activeSemester: any,
+    transitionStatus?: any,
+  ): {
+    previousSemesterId: string;
+    previousSemesterName?: string;
+    nextSemesterName?: string;
+    commencementDate: string;
+    updatedAt: number;
+  } | null {
+    if (!activeSemester?.id) return null;
+
+    let nextSemName: string =
+      transitionStatus?.nextSemester?.name || transitionStatus?.suggestedNextName || "";
+    const rawSuggestedStart =
+      transitionStatus?.nextSemester?.suggestedStartDate ||
+      transitionStatus?.suggestedNextStartDate;
+    let commenceIso: string = rawSuggestedStart
+      ? formatLocalDate(parseLocalDate(rawSuggestedStart))
+      : "";
+
+    if (!nextSemName && activeSemester?.name) {
+      const m = String(activeSemester.name).match(/semester\s*(\d+)/i);
+      if (m) {
+        const nextNum = parseInt(m[1], 10) + 1;
+        const yr = Math.ceil(nextNum / 2);
+        const suffix = yr === 1 ? "1st" : yr === 2 ? "2nd" : yr === 3 ? "3rd" : `${yr}th`;
+        nextSemName = `Semester ${nextNum} (${suffix} Year)`;
+      }
+    }
+
+    if (!commenceIso) {
+      const postExamIso = getPostExamCutoffIso(allEvents || [], activeSemester);
+      const commenceEv = (allEvents || []).find((e: any) => {
+        const t = String(e?.title || "").toLowerCase();
+        const iso = e?.date ? formatLocalDate(parseLocalDate(e.date)) : "";
+        return (
+          /next\s*semester\s*commencement|commencement\s*of\s*classes/i.test(t) &&
+          (!postExamIso || iso >= postExamIso)
+        );
+      });
+      if (commenceEv?.date) {
+        commenceIso = formatLocalDate(parseLocalDate(commenceEv.date));
+      }
+    }
+
+    if (!commenceIso) {
+      const semMatch = String(activeSemester?.name || "").match(/semester\s*(\d+)/i);
+      const curNum = semMatch ? parseInt(semMatch[1], 10) : undefined;
+      const curStart = activeSemester?.startDate ? parseLocalDate(activeSemester.startDate) : new Date();
+      const curMonth = curStart.getMonth() + 1;
+      const nextNum = curNum ? curNum + 1 : curMonth >= 7 ? 2 : 1;
+      const nextYear = curMonth >= 7 ? curStart.getFullYear() + 1 : curStart.getFullYear();
+      const tpl = getAcademicCalendarTemplate({ semesterNumber: nextNum, year: nextYear });
+      const tplCommence = (tpl?.events || []).find((e) =>
+        /commencement\s*of\s*classes/i.test(String(e.title || "")),
+      );
+      if (tplCommence?.startDate) {
+        commenceIso = tplCommence.startDate.slice(0, 10);
+      }
+    }
+
+    if (!commenceIso) return null;
+    return {
+      previousSemesterId: activeSemester.id,
+      previousSemesterName: activeSemester.name,
+      nextSemesterName: nextSemName || "Next Semester",
+      commencementDate: commenceIso,
+      updatedAt: Date.now(),
+    };
+  }
+
+  /**
+   * Automatically switches Summary Reports to "Never" during breaks, pre-commencement,
+   * or before the user has configured a timetable & marked attendance, preserving their
+   * chosen preference and auto-resuming once classes & attendance start.
+   */
+  static syncPostExamAutoPauseState(): boolean {
+    try {
+      const cacheState = useCacheStore.getState();
+      const attState = useAttendanceStore.getState();
+      const activeSemester =
+        cacheState.semester?.activeSemester ||
+        (cacheState.timetable as any)?.activeSemester;
+      if (!activeSemester?.id) return false;
+
+      const storeEvents = attState.events || [];
+      const cachedSemEvents = Array.isArray(cacheState.semester?.events)
+        ? cacheState.semester.events
+        : [];
+      const allEvents = storeEvents.length > 0 ? storeEvents : cachedSemEvents;
+
+      const todayIso = formatLocalDate(new Date());
+      const commenceMeta = this.resolveNextSemesterCommencementMeta(
+        allEvents,
+        activeSemester,
+        cacheState.semester?.transitionStatus,
+      );
+      if (
+        commenceMeta &&
+        (cacheState.nextSemesterReminderMeta?.commencementDate !== commenceMeta.commencementDate ||
+          cacheState.nextSemesterReminderMeta?.previousSemesterId !== commenceMeta.previousSemesterId)
+      ) {
+        cacheState.setNextSemesterReminderMeta(commenceMeta);
+      }
+
+      const ttMatchesSem = Boolean(
+        cacheState.timetable &&
+          Array.isArray(cacheState.timetable.slots) &&
+          (!cacheState.timetable.activeSemester?.id ||
+            cacheState.timetable.activeSemester.id === activeSemester.id),
+      );
+      const authoritativeSlots = ttMatchesSem ? cacheState.timetable.slots : null;
+
+      const storeSubjects = attState.subjects || [];
+      const subjectsCacheMatches = Boolean(
+        cacheState.subjects &&
+          cacheState.subjects.activeSemesterId === activeSemester.id &&
+          Array.isArray(cacheState.subjects.stats),
+      );
+      const storeSubjectsReady =
+        storeSubjects.length > 0 ||
+        (attState.activeSemesterId === activeSemester.id &&
+          attState.hasActiveSemester &&
+          subjectsCacheMatches);
+      const authoritativeSubjects =
+        storeSubjects.length > 0
+          ? storeSubjects
+          : subjectsCacheMatches
+            ? cacheState.subjects.stats
+            : storeSubjectsReady
+              ? []
+              : null;
+
+      const pauseReason = getSummaryPauseReason({
+        events: allEvents,
+        activeSemester,
+        slots: authoritativeSlots,
+        subjects: authoritativeSubjects,
+        totalMarkedClasses: storeSubjectsReady ? attState.totalClasses : null,
+        todayIso,
+      });
+
+      if (pauseReason) {
+        if (
+          cacheState.autoPausedPostExamSemesterId !== activeSemester.id ||
+          cacheState.autoPauseReason !== pauseReason ||
+          (cacheState.reminderFrequency?.type && cacheState.reminderFrequency.type !== "Never")
+        ) {
+          cacheState.pauseSummariesPostExam(activeSemester.id, pauseReason);
+          return true;
+        }
+      } else if (
+        authoritativeSlots !== null &&
+        authoritativeSubjects !== null &&
+        (cacheState.autoPausedPostExamSemesterId === activeSemester.id ||
+          cacheState.autoPausedPostExamSemesterId)
+      ) {
+        cacheState.restoreSummariesForNewSemester();
+      }
+    } catch {}
+    return false;
+  }
+
+  static async scheduleNextSemesterCommencementReminder(
+    allEvents: any[],
+    activeSemester: any,
+  ): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      await LocalNotifications.cancel({
+        notifications: [
+          { id: NEXT_SEM_COMMENCE_BEFORE_ID },
+          { id: NEXT_SEM_COMMENCE_DAY_ID },
+        ],
+      }).catch(() => {});
+
+      if (!activeSemester?.id) return;
+      const cacheState = useCacheStore.getState();
+      const postExamCutoffIso = getPostExamCutoffIso(allEvents, activeSemester);
+      const todayIso = formatLocalDate(new Date());
+      const isPostExamOrEnded = Boolean(postExamCutoffIso && todayIso >= postExamCutoffIso);
+      if (!isPostExamOrEnded) return;
+
+      const meta =
+        this.resolveNextSemesterCommencementMeta(
+          allEvents,
+          activeSemester,
+          cacheState.semester?.transitionStatus,
+        ) || cacheState.nextSemesterReminderMeta;
+      if (!meta?.commencementDate || meta.previousSemesterId !== activeSemester.id) {
+        return;
+      }
+
+      const commenceDay = startOfDay(parseLocalDate(meta.commencementDate));
+      if (isNaN(commenceDay.getTime())) return;
+
+      const nextName = meta.nextSemesterName || "your next semester";
+      const prevName = meta.previousSemesterName || activeSemester.name || "previous semester";
+      const commenceLabel = commenceDay.toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+
+      const toSchedule: any[] = [];
+      const eveRemindAt = setMinutes(setHours(addDays(commenceDay, -1), 18), 0);
+      if (eveRemindAt.getTime() > Date.now() + 60_000) {
+        toSchedule.push({
+          id: NEXT_SEM_COMMENCE_BEFORE_ID,
+          title: `🎓 ${nextName} Begins Tomorrow!`,
+          body: `Classes start ${commenceLabel}. Tap to transition from ${prevName} and start fresh.`,
+          largeBody: `🎓 Ready for ${nextName}?\n\nClasses commence tomorrow (${commenceLabel}). Tap to archive ${prevName}, sync your new calendar, and resume attendance tracking.`,
+          summaryText: "Semester Transition",
+          smallIcon: "ic_stat_attendx",
+          largeIcon: "attendx_notification_icon",
+          iconColor: "#10B981",
+          channelId: "academic_briefings",
+          extra: {
+            type: "semester_transition",
+            route: "/today?promptSemesterTransition=true",
+            url: "/today?promptSemesterTransition=true",
+          },
+          schedule: { at: eveRemindAt, allowWhileIdle: true },
+        });
+      }
+
+      const morningRemindAt = setMinutes(setHours(commenceDay, 9), 0);
+      if (morningRemindAt.getTime() > Date.now() + 60_000) {
+        toSchedule.push({
+          id: NEXT_SEM_COMMENCE_DAY_ID,
+          title: `🚀 ${nextName} Starts Today!`,
+          body: `Welcome back! Tap to transition from ${prevName} and load your new timetable.`,
+          largeBody: `🚀 New Semester Commencement\n\n${nextName} begins today (${commenceLabel})! Tap to run your Semester Transition and re-enable your summaries automatically.`,
+          summaryText: "Semester Transition",
+          smallIcon: "ic_stat_attendx",
+          largeIcon: "attendx_notification_icon",
+          iconColor: "#10B981",
+          channelId: "academic_briefings",
+          extra: {
+            type: "semester_transition",
+            route: "/today?promptSemesterTransition=true",
+            url: "/today?promptSemesterTransition=true",
+          },
+          schedule: { at: morningRemindAt, allowWhileIdle: true },
+        });
+      }
+
+      if (toSchedule.length > 0) {
+        await LocalNotifications.schedule({ notifications: toSchedule });
+      }
+    } catch (e) {
+      console.warn("Failed to schedule next semester commencement reminder:", e);
+    }
+  }
+
   /**
    * Proactively checks permissions, onboarding/semester state, timetable slots,
    * events, subjects, assignments, and summary preferences, and schedules ALL
@@ -1647,6 +2041,7 @@ export class NotificationService {
   static async scheduleAllProactiveNotifications(
     force: boolean = false,
   ): Promise<void> {
+    this.syncPostExamAutoPauseState();
     if (!Capacitor.isNativePlatform()) return;
 
     try {
@@ -1662,10 +2057,19 @@ export class NotificationService {
       // 2. Sync fresh semester, timetable, events, subject stats, and assignments when online
       await this.syncProactiveNotificationSources(force);
 
+      // Re-evaluate post-exam auto-pause with freshly synced events & semester
+      this.syncPostExamAutoPauseState();
+
       // 3. Schedule Timetable Classes, Holidays, Birthdays, Campus Events & EOD Summaries
       await this.autoScheduleFromTimetable();
 
-      // 4. Schedule All Academic Summaries (Daily, Weekly, Monthly)
+      // 4. Schedule Next Semester Commencement call-back reminder & Summaries
+      const activeSem =
+        useCacheStore.getState().semester?.activeSemester ||
+        (useCacheStore.getState().timetable as any)?.activeSemester;
+      const allEv = useAttendanceStore.getState().events || useCacheStore.getState().semester?.events || [];
+      await this.scheduleNextSemesterCommencementReminder(allEv, activeSem);
+
       const activeFreq = useCacheStore.getState().reminderFrequency || {
         type: "Daily",
       };
@@ -1838,7 +2242,9 @@ export class NotificationService {
         : rawSlots?.slots || [];
       const slots: any[] = allSlots.filter((s) => !s?.validUntil);
       const allEvents = [...events];
+      const commencementIso = getSemesterCommencementIso(allEvents, activeSemester);
       const cutoffIso = getInstructionalCutoffIso(allEvents, activeSemester);
+      const postExamCutoffIso = getPostExamCutoffIso(allEvents, activeSemester);
 
       // Always purge previously scheduled native class reminders + LocalNotifications before re-syncing
       try {
@@ -1902,7 +2308,11 @@ export class NotificationService {
       for (let i = 0; i < eventHorizonDays; i++) {
         const currentDay = addDays(today, i);
         const currentIso = formatLocalDate(currentDay);
+        const isPreCommencement = Boolean(commencementIso && currentIso < commencementIso);
         const isPastCutoff = Boolean(cutoffIso && currentIso > cutoffIso);
+        const isPostExamEnded = Boolean(
+          postExamCutoffIso && currentIso > postExamCutoffIso,
+        );
         const isExtendedHorizon = i >= 14;
 
         // Note: Self Birthday notifications are dispatched as official FCM Push Notifications from the backend at 8:00 AM IST.
@@ -1929,6 +2339,7 @@ export class NotificationService {
             (typeLower === "exam" ||
               typeLower === "midsem" ||
               typeLower === "endsem" ||
+              typeLower === "lab_exam" ||
               /\b(midsem|mid[\s-]?sem|midterm|mid[\s-]?term|endsem|end[\s-]?sem|exam|viva|practical\s+test|assessment\s+test)\b/i.test(
                 lowerTitle,
               ));
@@ -1938,14 +2349,38 @@ export class NotificationService {
             !isRestricted &&
             (typeLower === "holiday" || lowerTitle.includes("holiday"));
 
+          // Evaluate birthdays before post-exam cutoffs so friend birthdays still alert during break
+          const isAcademicOtherMilestone =
+            /\b(fee\s+payment|registration|fee\s+verification|answer[\s-]*sheets?|shortage|result\s+preparation|declaration|commencement|classes|teaching|convocation|orientation|induction|workshop|seminar|meeting|submission|feedback|enrollment|enrolment)\b/i.test(
+              lowerTitle,
+            );
+          const descLower = String(e.description || "").toLowerCase();
+          const isExplicitPeerBday =
+            /\b(birthdays?|b'?days?|b-?days?|dob)\b|🎂/i.test(
+              `${lowerTitle} ${descLower}`,
+            ) ||
+            (typeLower === "other" &&
+              descLower.includes("birthday") &&
+              !e.isHolidayList &&
+              !isHolidayEvent &&
+              !isRestricted &&
+              !(e as any).isHoliday &&
+              !isAcademicOtherMilestone);
+
+          // After End-Sem & Lab Exams have ended (or past semester end), do not fire daily holiday/vacation/event alerts
+          // (friend birthdays above still fire!)
+          if (isPostExamEnded && !isExplicitPeerBday) {
+            continue;
+          }
+
           // Beyond 14 days, only schedule exam alerts (especially after Last Working Day)
           if (isExtendedHorizon && !isExamEvent) {
             continue;
           }
 
           // After Last Teaching Day, suppress generic class-cancelling holiday noise and prioritize exam alerts
-          if (isPastCutoff && isClassOff && !isExamEvent && !isBreakEvent) {
-            // Still allow major holidays & exams; skip unrelated past-cutoff clutter if non-essential
+          if (isPastCutoff && isClassOff && !isExamEvent && !isBreakEvent && !isExplicitPeerBday) {
+            continue;
           }
 
           const eventCancelsClasses =
@@ -1966,20 +2401,6 @@ export class NotificationService {
           if (eventCancelsClasses) isClassOff = true;
 
           // 1. Handle Birthdays (Exclude public holidays & official academic milestones)
-          const isAcademicOtherMilestone =
-            /\b(fee\s+payment|registration|fee\s+verification|answer[\s-]*sheets?|shortage|result\s+preparation|declaration|commencement|classes|teaching|convocation|orientation|induction|workshop|seminar|meeting|submission|feedback|enrollment|enrolment)\b/i.test(
-              lowerTitle,
-            );
-          const isExplicitPeerBday =
-            /\b(birthdays?|b'?days?|b-?days?|dob)\b|🎂/i.test(
-              `${lowerTitle} ${String(e.description || "").toLowerCase()}`,
-            ) ||
-            (typeLower === "other" &&
-              !e.isHolidayList &&
-              !isHolidayEvent &&
-              !isRestricted &&
-              !(e as any).isHoliday &&
-              !isAcademicOtherMilestone);
           if (
             isExplicitPeerBday &&
             !isHolidayEvent &&
@@ -2191,7 +2612,14 @@ export class NotificationService {
           }
         }
 
-        if (isClassOff || isPastCutoff || i >= 7 || slots.length === 0) {
+        if (
+          isPreCommencement ||
+          isClassOff ||
+          isPastCutoff ||
+          isPostExamEnded ||
+          i >= 7 ||
+          slots.length === 0
+        ) {
           continue;
         }
 
@@ -2258,12 +2686,14 @@ export class NotificationService {
             isExtra: true,
           }));
 
+        const toMinutes = (t?: string) => {
+          const m = String(t || "").trim().match(/^(\d{1,2}):(\d{2})/);
+          return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : 0;
+        };
         const activeDaySlots = [
           ...daySlots.filter((s) => !isSlotMarkedOff(s)),
           ...extraDaySlots,
-        ].sort((a, b) =>
-          String(a.startTime || "").localeCompare(String(b.startTime || "")),
-        );
+        ].sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
 
         let maxEndTimeObj: Date | null = null;
         let maxScheduledReminderMs = 0;
@@ -2824,12 +3254,44 @@ export class NotificationService {
     }
   }
 
-  static async scheduleAcademicUpdates(frequency: {
+  static async cancelAcademicUpdates(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      const pending = await LocalNotifications.getPending();
+      const toCancel = pending.notifications.filter((n) => {
+        const id = Number(n.id);
+        return id >= ACADEMIC_UPDATES_START_ID && id <= ACADEMIC_UPDATES_END_ID;
+      });
+      if (toCancel.length > 0) {
+        await LocalNotifications.cancel({
+          notifications: toCancel.map((n) => ({ id: Number(n.id) })),
+        });
+      }
+      const delivered = await LocalNotifications.getDeliveredNotifications();
+      const toRemove = delivered.notifications.filter((n) => {
+        const id = Number(n.id);
+        return id >= ACADEMIC_UPDATES_START_ID && id <= ACADEMIC_UPDATES_END_ID;
+      });
+      if (
+        toRemove.length > 0 &&
+        typeof LocalNotifications.removeDeliveredNotifications === "function"
+      ) {
+        await LocalNotifications.removeDeliveredNotifications({
+          notifications: toRemove,
+        });
+      }
+    } catch (error) {
+      console.error("Failed to cancel academic updates:", error);
+    }
+  }
+
+  static async scheduleAcademicUpdates(frequency?: {
     type: string;
     subValue?: string;
   }): Promise<void> {
     if (!Capacitor.isNativePlatform()) return;
-    this.lastAcademicFrequency = frequency;
+    this.lastAcademicFrequency =
+      frequency || useCacheStore.getState().reminderFrequency || { type: "Daily" };
 
     if (this.isSchedulingAcademic) {
       this.hasQueuedAcademicRun = true;
@@ -2841,7 +3303,7 @@ export class NotificationService {
       do {
         this.hasQueuedAcademicRun = false;
         await this._executeScheduleAcademicUpdates(
-          this.lastAcademicFrequency || frequency,
+          this.lastAcademicFrequency || { type: "Daily" },
         );
       } while (this.hasQueuedAcademicRun);
     } finally {
@@ -2855,16 +3317,7 @@ export class NotificationService {
     subValue?: string;
   }): Promise<void> {
     try {
-      const pending = await LocalNotifications.getPending();
-      const toCancel = pending.notifications.filter((n) => {
-        const id = Number(n.id);
-        return id >= ACADEMIC_UPDATES_START_ID && id <= ACADEMIC_UPDATES_END_ID;
-      });
-      if (toCancel.length > 0) {
-        await LocalNotifications.cancel({
-          notifications: toCancel.map((n) => ({ id: Number(n.id) })),
-        });
-      }
+      await this.cancelAcademicUpdates();
 
       const cacheState = useCacheStore.getState();
       const activeFreq = frequency ||
@@ -2873,7 +3326,7 @@ export class NotificationService {
 
       const memory = cacheState.frequencyMemory || {};
       const config = useNotificationStore.getState().config;
-      const notificationsToSchedule = [];
+      const notificationsToSchedule: any[] = [];
       const now = new Date();
 
       let allEvents = useAttendanceStore.getState().events || [];
@@ -2925,20 +3378,20 @@ export class NotificationService {
             const normalized = this.normalizeTimetableSlots(
               ttSettled.value.data,
             );
-            if (normalized.length > 0) {
-              cachedSlots = normalized.filter((s: any) => !s?.validUntil);
-              const existingTt = useCacheStore.getState().timetable || {};
-              useCacheStore.getState().setCache("timetable", {
-                ...existingTt,
-                slots: normalized,
-              });
-            }
+            cachedSlots = normalized.filter((s: any) => !s?.validUntil);
+            const existingTt = useCacheStore.getState().timetable || {};
+            useCacheStore.getState().setCache("timetable", {
+              ...existingTt,
+              activeSemester:
+                cacheState.semester?.activeSemester || existingTt.activeSemester,
+              slots: normalized,
+            });
           }
           if (statsSettled.status === "fulfilled" && statsSettled.value?.data) {
             const rawStats = Array.isArray(statsSettled.value.data)
               ? statsSettled.value.data
               : statsSettled.value.data?.subjects || [];
-            if (Array.isArray(rawStats) && rawStats.length > 0) {
+            if (Array.isArray(rawStats)) {
               subjects = rawStats;
               const curSubCache = useCacheStore.getState().subjects || {};
               useCacheStore.getState().setCache("subjects", {
@@ -2963,7 +3416,25 @@ export class NotificationService {
       const activeSemester =
         cacheState.semester?.activeSemester ||
         (cacheState.timetable as any)?.activeSemester;
+      const commencementIso = getSemesterCommencementIso(allEvents, activeSemester);
       const cutoffIso = getInstructionalCutoffIso(allEvents, activeSemester);
+      const postExamCutoffIso = getPostExamCutoffIso(allEvents, activeSemester);
+
+      const attSnapshot = useAttendanceStore.getState();
+      const pauseReason = getSummaryPauseReason({
+        events: allEvents,
+        activeSemester,
+        slots: cachedSlots,
+        subjects,
+        totalMarkedClasses: Math.max(total, Number(attSnapshot.totalClasses || 0)),
+        todayIso: formatLocalDate(now),
+      });
+      if (pauseReason) {
+        if (activeSemester?.id) {
+          useCacheStore.getState().pauseSummariesPostExam(activeSemester.id, pauseReason);
+        }
+        return;
+      }
 
       // Independent, distinct delivery times for each summary tier
       const dailyTime =
@@ -2971,7 +3442,7 @@ export class NotificationService {
       const weeklyTime = config?.weeklySummaryTime || "18:00";
       const monthlyTime = config?.monthlySummaryTime || "19:00";
 
-      // 1. Daily Academic Briefings: scheduled for the next 7 days at dailyTime
+      // 1. Daily Academic Briefings: scheduled for the next 10 days (stopped cleanly once End-Sem & Lab Exams conclude)
       const dailyDates = calculateNextSummaryDates(
         { type: "Daily" },
         dailyTime,
@@ -2983,14 +3454,28 @@ export class NotificationService {
         const targetDay = isMorningBriefing
           ? notifyDate
           : addDays(notifyDate, 1);
+        const targetIso = formatLocalDate(targetDay);
+        const notifyIso = formatLocalDate(notifyDate);
+
+        if (
+          commencementIso &&
+          (notifyIso < commencementIso || targetIso < commencementIso)
+        ) {
+          continue;
+        }
+        if (
+          postExamCutoffIso &&
+          (notifyIso > postExamCutoffIso || targetIso > postExamCutoffIso)
+        ) {
+          continue;
+        }
+
         const dayLabel = isMorningBriefing ? "Today" : "Tomorrow";
         const dayLabelPossessive = isMorningBriefing ? "Today's" : "Tomorrow's";
         const dayLabelLower = isMorningBriefing ? "today" : "tomorrow";
 
         const targetOff = getOffDayEventForDate(allEvents, targetDay);
-        const isPastCutoff = Boolean(
-          cutoffIso && formatLocalDate(targetDay) > cutoffIso,
-        );
+        const isPastCutoff = Boolean(cutoffIso && targetIso > cutoffIso);
 
         let dbTargetDay = targetDay.getDay() === 0 ? 6 : targetDay.getDay() - 1;
         const targetSlots = isPastCutoff
@@ -3007,31 +3492,50 @@ export class NotificationService {
           title = `${dayLabel}: ${targetOff.title}`;
           body = `Regular classes suspended ${dayLabelLower} for ${targetOff.title}. All the best!`;
           largeBody = `📝 ${dayLabelPossessive} Briefing\n\n${dayLabel} has ${targetOff.title} scheduled. Regular classes are suspended — all the best!`;
-        } else if (isPastCutoff && !targetOff) {
-          // After Last Working Day: only alert about upcoming exams, never repetitive "Day Off" class spam
+        } else if (isPastCutoff) {
+          // After Last Working Day (before End-Sem/Lab Exams end): only alert about upcoming exams, never vacation/holiday spam
           const upcomingExam = allEvents
             .filter((e: any) => {
               const t = String(e?.title || "").toLowerCase();
               const ty = String(e?.type || e?.eventType || "").toLowerCase();
-              const isEx = !t.includes("break") && !t.includes("vacation") && (ty === "exam" || ty === "midsem" || ty === "endsem" || /\b(midsem|mid[\s-]?sem|endsem|end[\s-]?sem|exam|viva|practical\s+test|assessment\s+test)\b/i.test(t));
+              const isEx =
+                !t.includes("break") &&
+                !t.includes("vacation") &&
+                (ty === "exam" ||
+                  ty === "midsem" ||
+                  ty === "endsem" ||
+                  ty === "lab_exam" ||
+                  /\b(midsem|mid[\s-]?sem|midterm|mid[\s-]?term|endsem|end[\s-]?sem|exam|viva|practical\s+test|assessment\s+test)\b/i.test(
+                    t,
+                  ));
               if (!isEx) return false;
               const evStart = parseLocalDate(e.date);
-              const diffDays = Math.round((evStart.getTime() - startOfDay(targetDay).getTime()) / 86400000);
+              const diffDays = Math.round(
+                (evStart.getTime() - startOfDay(targetDay).getTime()) / 86400000,
+              );
               return diffDays >= 0 && diffDays <= 14;
             })
-            .sort((a: any, b: any) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime())[0];
+            .sort(
+              (a: any, b: any) =>
+                parseLocalDate(a.date).getTime() -
+                parseLocalDate(b.date).getTime(),
+            )[0];
 
           if (!upcomingExam) {
             continue;
           }
           const evStart = parseLocalDate(upcomingExam.date);
-          const daysToExam = Math.round((evStart.getTime() - startOfDay(targetDay).getTime()) / 86400000);
-          title = daysToExam === 0
-            ? `${dayLabel}: ${upcomingExam.title}`
-            : `📝 Exam in ${daysToExam} day${daysToExam === 1 ? "" : "s"}`;
-          body = daysToExam === 0
-            ? `Classes concluded — focus on ${upcomingExam.title}!`
-            : `Classes concluded — ${upcomingExam.title} begins in ${daysToExam} day${daysToExam === 1 ? "" : "s"}.`;
+          const daysToExam = Math.round(
+            (evStart.getTime() - startOfDay(targetDay).getTime()) / 86400000,
+          );
+          title =
+            daysToExam === 0
+              ? `${dayLabel}: ${upcomingExam.title}`
+              : `📝 Exam in ${daysToExam} day${daysToExam === 1 ? "" : "s"}`;
+          body =
+            daysToExam === 0
+              ? `Classes concluded — focus on ${upcomingExam.title}!`
+              : `Classes concluded — ${upcomingExam.title} begins in ${daysToExam} day${daysToExam === 1 ? "" : "s"}.`;
           largeBody = `📝 Post-Teaching Exam Briefing\n\n${body}`;
         } else if (targetOff) {
           title = `${dayLabel}: ${targetOff.title}`;
@@ -3067,7 +3571,7 @@ export class NotificationService {
         });
       }
 
-      // 2. Weekly Academic Review: scheduled for the next 4 weeks at weeklyTime on chosen weekly day
+      // 2. Weekly Academic Review: scheduled for the next 4 weeks (stopped past End-Sem & Lab Exams)
       const weeklyDay =
         memory.Weekly ||
         (activeFreq.type === "Weekly" ? activeFreq.subValue : "Sun") ||
@@ -3079,9 +3583,16 @@ export class NotificationService {
       );
       for (let i = 0; i < weeklyDates.length; i++) {
         const notifyDate = weeklyDates[i];
+        const notifyIso = formatLocalDate(notifyDate);
         const endOfWeekDay = startOfDay(addDays(notifyDate, -1));
         const startOfWeekDay = startOfDay(addDays(endOfWeekDay, -6));
+        if (commencementIso && notifyIso < commencementIso) {
+          continue;
+        }
         if (cutoffIso && formatLocalDate(startOfWeekDay) > cutoffIso) {
+          continue;
+        }
+        if (postExamCutoffIso && notifyIso > postExamCutoffIso) {
           continue;
         }
         const weekEvents = allEvents.filter((e) => {
@@ -3125,7 +3636,7 @@ export class NotificationService {
         });
       }
 
-      // 3. Monthly Attendance Summary: scheduled for the next 3 months at monthlyTime on chosen monthly day
+      // 3. Monthly Attendance Summary: scheduled for the next 3 months (stopped past End-Sem & Lab Exams)
       const monthlyDay =
         memory.Monthly ||
         (activeFreq.type === "Monthly" ? activeFreq.subValue : "1") ||
@@ -3137,7 +3648,14 @@ export class NotificationService {
       );
       for (let i = 0; i < monthlyDates.length; i++) {
         const notifyDate = monthlyDates[i];
+        const notifyIso = formatLocalDate(notifyDate);
+        if (commencementIso && notifyIso < commencementIso) {
+          continue;
+        }
         if (cutoffIso && formatLocalDate(addDays(notifyDate, -31)) > cutoffIso) {
+          continue;
+        }
+        if (postExamCutoffIso && notifyIso > postExamCutoffIso) {
           continue;
         }
         notificationsToSchedule.push({
@@ -3204,7 +3722,15 @@ export class NotificationService {
           e,
         );
       }
-      if (getScheduledUnmuteTime() !== null) {
+      let shouldUnmute = getScheduledUnmuteTime() !== null;
+      if (!shouldUnmute) {
+        try {
+          const { RingerMode } = await import("../lib/ringer");
+          const nativeState = await RingerMode.isMuteSessionActive();
+          shouldUnmute = Boolean(nativeState?.active);
+        } catch {}
+      }
+      if (shouldUnmute) {
         await unmutePhone().catch(() => {});
       }
       setScheduledUnmuteTime(null);

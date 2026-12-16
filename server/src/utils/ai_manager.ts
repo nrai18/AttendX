@@ -88,11 +88,24 @@ export class AIManager {
           currentModel.includes('pro') ? 60000 : hasInlineData ? 55000 : 30000,
           remainingBudget,
         );
+        const chunkIdleTimeout = Math.min(45000, remainingBudget);
         const controller = new AbortController();
         let ttftTimer: ReturnType<typeof setTimeout> | null = null;
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
+        let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const clearTimers = () => {
+          if (ttftTimer) { clearTimeout(ttftTimer); ttftTimer = null; }
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+          if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
+        };
 
         try {
-          // Streaming Token Accumulation with real AbortController cancellation on TTFT timeout
+          // Streaming Token Accumulation with real AbortController cancellation on TTFT, chunk-stall, and total budget timeouts
+          totalTimer = setTimeout(() => {
+            controller.abort(new Error(`AI total execution timeout exceeded (${remainingBudget}ms limit)`));
+          }, remainingBudget);
+
           ttftTimer = setTimeout(() => {
             controller.abort(new Error(`AI TTFT timeout exceeded (${ttftTimeout}ms limit)`));
           }, ttftTimeout);
@@ -113,10 +126,17 @@ export class AIManager {
               clearTimeout(ttftTimer);
               ttftTimer = null;
             }
+            if (idleTimer) {
+              clearTimeout(idleTimer);
+            }
+            idleTimer = setTimeout(() => {
+              controller.abort(new Error(`AI stream stalled (no chunk for ${chunkIdleTimeout}ms)`));
+            }, chunkIdleTimeout);
             if (chunk.text) {
               fullText += chunk.text;
             }
           }
+          clearTimers();
 
           return {
             text: fullText,
@@ -125,6 +145,7 @@ export class AIManager {
             valueOf: () => fullText
           };
         } catch (error: any) {
+          clearTimers();
           attemptsOnThisModel++;
           const status = error.status || error.code || 500;
           const rawMsg = controller.signal.aborted

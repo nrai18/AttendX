@@ -228,6 +228,7 @@ export const AppBannerOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = 
   const [riftGeo, setRiftGeo] = useState(() => computeRiftGeometry(0));
   const riftProgress = useMotionValue(0);
   const seenInMemoryRef = useRef<Set<string>>(new Set());
+  const lastFetchAtRef = useRef<number>(0);
 
   useEffect(() => {
     activeBannerRef.current = activeBanner;
@@ -300,7 +301,7 @@ export const AppBannerOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = 
       const res = await api.get("/system/banners/active", {
         silent: true,
         skipToast: true,
-        timeout: 5000,
+        timeout: 2200,
       } as any);
       const latestQueue = useOverlayQueueStore.getState();
       if (
@@ -413,18 +414,17 @@ export const AppBannerOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = 
       return;
     }
 
-    let lastFetchAt = 0;
     const maybeFetch = (force = false) => {
       if (activeBannerRef.current || hasScreenBlockerOpen()) return;
       if (useOverlayQueueStore.getState().activeOverlay !== null) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const now = Date.now();
-      if (!force && now - lastFetchAt < 55_000) return;
-      lastFetchAt = now;
+      if (!force && now - lastFetchAtRef.current < 55_000) return;
+      lastFetchAtRef.current = now;
       fetchActiveBanners();
     };
 
-    const t = window.setTimeout(() => maybeFetch(true), 450);
+    maybeFetch(true);
     const poll = window.setInterval(() => maybeFetch(false), 60_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") maybeFetch(false);
@@ -436,7 +436,6 @@ export const AppBannerOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = 
     window.addEventListener("focus", onFocus);
     window.addEventListener("attendx-refresh-banners", onRefresh);
     return () => {
-      window.clearTimeout(t);
       window.clearInterval(poll);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
@@ -463,7 +462,7 @@ export const AppBannerOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = 
     const handleAdminPreview = (ev: Event) => {
       const detail = (ev as CustomEvent<AppBannerItem>).detail;
       if (!detail || !detail.title) return;
-      claimOverlay("banner", { force: true });
+      if (!claimOverlay("banner", { force: true })) return;
       setImgFailed(false);
       setRiftOpened(false);
       setActiveBanner({

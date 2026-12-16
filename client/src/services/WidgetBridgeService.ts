@@ -22,6 +22,8 @@ export interface WidgetDataPayload {
   semester_end_date?: string;
   today_is_holiday?: boolean;
   today_holiday_title?: string;
+  today_holiday_emoji?: string;
+  today_holiday_subtitle?: string;
   schedule_date?: string;
   auth_token?: string;
   api_base_url?: string;
@@ -122,9 +124,13 @@ export const WidgetBridgeService = {
           const jsDay = dt.getDay();
           const dbDay = jsDay === 0 ? 6 : jsDay - 1;
           const weeklySlots = cache.timetable?.slots || [];
+          const toMins = (t?: string) => {
+            const m = String(t || '').trim().match(/^(\d{1,2}):(\d{2})/);
+            return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : 0;
+          };
           const daySlots = weeklySlots
             .filter((s: any) => s.dayOfWeek === dbDay && !s.validUntil)
-            .sort((a: any, b: any) => (a.startTime || '').localeCompare(b.startTime || ''));
+            .sort((a: any, b: any) => toMins(a.startTime) - toMins(b.startTime));
           const queuedExtraCreates = offlineQueue.filter(
             (q) => q.url.includes('/timetable/extra-class') && String(q.method || 'post').toLowerCase() === 'post' && q.data?.date === dateStr
           );
@@ -387,7 +393,9 @@ export const WidgetBridgeService = {
         : 'https://attendx.tech/api';
 
       const cacheState = useCacheStore.getState();
-      const eventsArr = useAttendanceStore.getState().events || [];
+      const storeEvents = useAttendanceStore.getState().events || [];
+      const cachedSemEvents = cacheState.semester?.events || [];
+      const eventsArr = storeEvents.length > 0 ? storeEvents : cachedSemEvents;
       const serializedEvents = eventsArr.map((ev: any) => ({
         title: ev.title || '',
         type: ev.eventType || ev.type || '',
@@ -395,6 +403,36 @@ export const WidgetBridgeService = {
         endDate: ev.endDate || ev.date || '',
       }));
       const semesterEndDate = cacheState.semester?.activeSemester?.endDate || '';
+      const semEndIso = semesterEndDate ? String(semesterEndDate).slice(0, 10) : '';
+
+      let lastTeachingDay = '';
+      let lastExamEndIso = '';
+      for (const ev of eventsArr) {
+        const lowerTitle = String(ev?.title || '').toLowerCase();
+        const typeLower = String(ev?.eventType || ev?.type || '').toLowerCase();
+        const startIso = ev?.date ? String(ev.date).slice(0, 10) : '';
+        const endIso = ev?.endDate ? String(ev.endDate).slice(0, 10) : startIso;
+        if (/last\s*(teaching|working)\s*day|last\s*day\s*of\s*(?:teaching|classes)/i.test(lowerTitle)) {
+          if (endIso && (!lastTeachingDay || endIso > lastTeachingDay)) {
+            lastTeachingDay = endIso;
+          }
+        }
+        if (
+          !/supplementary|midsem|mid[\s-]?sem|midterm|mid[\s-]?term|\bct\b|cycle\s*test/i.test(lowerTitle) &&
+          (typeLower === 'endsem' ||
+            typeLower === 'lab_exam' ||
+            /\b(end\s*sem(?:ester)?(?:\s+(?:theory|lab|practical))?\s*(?:exam|examination|assessment)?|end\s*sem(?:ester)?\s*lab)\b/i.test(lowerTitle))
+        ) {
+          if (endIso && (!lastExamEndIso || endIso > lastExamEndIso)) {
+            lastExamEndIso = endIso;
+          }
+        }
+      }
+
+      const isPastTeaching = Boolean(lastTeachingDay && todayStr > lastTeachingDay);
+      const isSemEnded = Boolean(semEndIso && todayStr > semEndIso);
+      const isPostExamEnded = Boolean(lastExamEndIso && todayStr > lastExamEndIso);
+      const isExamToday = Boolean(todayStatus?.isExam && !todayStatus?.isHoliday);
 
       const commonPayload = {
         schedule_date: todayStr,
@@ -405,26 +443,89 @@ export const WidgetBridgeService = {
         semester_end_date: semesterEndDate,
         today_is_holiday: Boolean(todayStatus?.isHoliday),
         today_holiday_title: (todayStatus?.title || '').trim() || 'Holiday / Institute Closed',
+        today_holiday_emoji: '🌴',
+        today_holiday_subtitle: 'Campus Closed • No impact on attendance',
         auth_token: authToken,
         api_base_url: apiBaseUrl,
       };
 
-      // 1. Holiday State
+      // 1. Holiday / Vacation / Exam / Post-Teaching State
       if (todayStatus?.isHoliday) {
+        const holTitle =
+          todayStatus?.activeEvent?.title || todayStatus.title || 'Holiday / Institute Closed';
+        const isVac = /vacation|break/i.test(holTitle);
         await this.syncWidgets({
           ...commonPayload,
           date_formatted: dateFormatted,
           attendance_stat: attendanceStat,
           status_chip: '🌴 HOLIDAY',
           room: 'Campus Closed',
-          subject_name: todayStatus.title || 'Holiday / Institute Closed',
+          subject_name: holTitle,
           class_time: 'No classes today',
           bunk_runway: 'No Impact',
-          next_room: '📍 HOLIDAY',
+          next_room: isVac ? '📍 VACATION' : '📍 HOLIDAY',
           next_countdown: '🌴 NO CLASS',
-          next_subject: todayStatus.title || 'Institute Holiday',
-          next_time: 'Campus Closed',
+          next_subject: holTitle,
+          next_time: isVac ? 'Student Vacation' : 'Campus Closed',
           next_runway: 'Safe',
+        });
+        return;
+      }
+
+      if (agenda.length === 0 && isExamToday) {
+        const examTitle =
+          todayStatus?.activeEvent?.title || todayStatus?.title || 'End-Sem Examinations';
+        await this.syncWidgets({
+          ...commonPayload,
+          today_is_holiday: true,
+          today_holiday_title: examTitle,
+          today_holiday_emoji: '📝',
+          today_holiday_subtitle: 'Regular classes off • All the best!',
+          date_formatted: dateFormatted,
+          attendance_stat: attendanceStat,
+          status_chip: '📝 EXAM',
+          room: 'Exam Schedule',
+          subject_name: examTitle,
+          class_time: 'Regular classes off',
+          bunk_runway: 'All the best!',
+          next_room: '📍 EXAMS',
+          next_countdown: '📝 EXAM DAY',
+          next_subject: examTitle,
+          next_time: 'Classes concluded',
+          next_runway: 'Best of luck!',
+        });
+        return;
+      }
+
+      if (agenda.length === 0 && (isSemEnded || isPastTeaching)) {
+        const concludedTitle = isSemEnded
+          ? 'Semester Concluded'
+          : isPostExamEnded
+            ? 'Classes & Exams Concluded'
+            : 'Classes Concluded (Past Last Teaching Day)';
+        const concludedEmoji = isSemEnded || isPostExamEnded ? '🎓' : '📚';
+        const concludedSubtitle =
+          isSemEnded || isPostExamEnded
+            ? 'Tap to view Semester Replay or start next term'
+            : 'Regular classes ended • Check exam schedule';
+        await this.syncWidgets({
+          ...commonPayload,
+          today_is_holiday: true,
+          today_holiday_title: concludedTitle,
+          today_holiday_emoji: concludedEmoji,
+          today_holiday_subtitle: concludedSubtitle,
+          date_formatted: dateFormatted,
+          attendance_stat: attendanceStat,
+          status_chip: `${concludedEmoji} CONCLUDED`,
+          room: 'No Lectures',
+          subject_name: concludedTitle,
+          class_time: isSemEnded || isPostExamEnded ? 'All exams finished' : 'Exams underway',
+          bunk_runway: 'Classes Ended',
+          next_room: isSemEnded || isPostExamEnded ? '📍 SEMESTER DONE' : '📍 TEACHING ENDED',
+          next_countdown: `${concludedEmoji} DONE`,
+          next_subject: concludedTitle,
+          next_time: concludedSubtitle,
+          next_runway: 'Wrap Ready',
         });
         return;
       }

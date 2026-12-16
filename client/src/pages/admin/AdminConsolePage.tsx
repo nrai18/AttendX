@@ -4,11 +4,14 @@ import {
   ArrowLeft,
   Bell,
   CheckCircle2,
+  Clock,
   Eye,
   Image as ImageIcon,
+  Laptop,
   Layers,
   Loader2,
   LogOut,
+  Mail,
   Megaphone,
   Pause,
   Play,
@@ -19,15 +22,20 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   Upload,
   Users,
+  WifiOff,
   X,
 } from "lucide-react";
 import { api, API_BASE_URL } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
 import { useAdminStore, isRootAdminAccount } from "../../stores/adminStore";
+import { useCacheStore } from "../../stores/cacheStore";
 import { AdminModeOtpModal } from "../../components/admin/AdminModeOtpModal";
 import { VolumetricRays } from "../../components/ui/volumetric-rays";
 import { resolveEmojis, QUICK_ADMIN_EMOJIS } from "../../utils/emoji";
@@ -50,6 +58,31 @@ interface AdminStats {
   versionBreakdown: Array<{ version: string; sessions: number }>;
 }
 
+interface AdminUserDevice {
+  id: string;
+  name: string;
+  os?: string | null;
+  browser?: string | null;
+  deviceType?: string | null;
+  location?: string | null;
+  hasFcm: boolean;
+  lastActiveAt?: string | null;
+}
+
+function renderDeviceIcon(dev: AdminUserDevice) {
+  const hint = `${dev.deviceType || ""} ${dev.os || ""} ${dev.name || ""}`;
+  if (/tablet|ipad|\bpad\b/i.test(hint)) {
+    return <Tablet className="w-3 h-3 text-primary/80 shrink-0" />;
+  }
+  if (
+    String(dev.deviceType || "").toLowerCase() === "desktop" ||
+    /windows|macos|mac os|\bmac\b|linux|ubuntu|fedora|chromeos|chromium/i.test(hint)
+  ) {
+    return <Laptop className="w-3 h-3 text-primary/80 shrink-0" />;
+  }
+  return <Smartphone className="w-3 h-3 text-primary/80 shrink-0" />;
+}
+
 interface AdminUserRow {
   id: string;
   name: string;
@@ -57,8 +90,49 @@ interface AdminUserRow {
   rollNumber?: string | null;
   department?: string | null;
   batch?: string | null;
+  autoTerminateMonths?: number | null;
+  hasTakenAppTour?: boolean;
   createdAt: string;
   activePushDevices: number;
+  activeSessionsCount?: number;
+  lastActiveAt?: string | null;
+  latestDevice?: string | null;
+  latestLocation?: string | null;
+  devices?: AdminUserDevice[];
+  isRootAdmin?: boolean;
+}
+
+function formatInactivityShort(months?: number | null): string {
+  if (!months || months <= 0) return "Never";
+  if (months === 12) return "1 year";
+  return months === 1 ? "1 month" : `${months} months`;
+}
+
+function formatLastActiveSummary(iso?: string | null): string {
+  if (!iso) return "No recorded sessions";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "No recorded sessions";
+  const diffMs = Date.now() - dt.getTime();
+  const mins = Math.max(0, Math.floor(diffMs / 60000));
+  let rel = "just now";
+  if (mins >= 60 * 24) {
+    const days = Math.floor(mins / (60 * 24));
+    rel = `${days}d ago`;
+  } else if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    rel = `${hrs}h ago`;
+  } else if (mins >= 1) {
+    rel = `${mins}m ago`;
+  }
+  const stamp = dt.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return `${rel} (${stamp})`;
 }
 
 interface AdminBannerRow {
@@ -165,7 +239,10 @@ export const AdminConsolePage: React.FC = () => {
   const {
     mode,
     adminToken,
+    issuedAt,
+    expiresAt,
     getAdminHeaders,
+    syncSessionTimestamps,
     clearAdminLocal,
     exitAdminMode,
   } = useAdminStore();
@@ -173,13 +250,86 @@ export const AdminConsolePage: React.FC = () => {
   const isEligible = isRootAdminAccount(user);
   const isVerified = isEligible && mode === "admin" && Boolean(adminToken);
 
+  const [sessionRemainingSec, setSessionRemainingSec] = useState<number>(() =>
+    expiresAt ? Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)) : 0,
+  );
+
+  useEffect(() => {
+    if (!isVerified || !expiresAt) {
+      setSessionRemainingSec(0);
+      return;
+    }
+    const updateTick = () => {
+      const rem = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+      setSessionRemainingSec(rem);
+      if (rem <= 0) {
+        clearAdminLocal();
+        toast.error("Admin session expired. Verify OTP to continue.");
+        setIsOtpModalOpen(true);
+      }
+    };
+    updateTick();
+    const id = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(id);
+  }, [isVerified, expiresAt, clearAdminLocal]);
+
+  useEffect(() => {
+    if (!isEligible || !isVerified) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    api
+      .get("/admin/auth/status", {
+        headers: getAdminHeaders(),
+        silent: true,
+        skipToast: true,
+      } as any)
+      .then((res) => {
+        if (res?.data?.modeActive === false) {
+          clearAdminLocal();
+          setIsOtpModalOpen(true);
+        } else if (res?.data?.modeActive) {
+          syncSessionTimestamps(res.data.issuedAt ?? null, res.data.expiresAt ?? null);
+        }
+      })
+      .catch(() => {});
+  }, [isEligible, isVerified, getAdminHeaders, syncSessionTimestamps, clearAdminLocal]);
+
+  const formatSessionRemaining = (totalSec: number) => {
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    return [hrs, mins, secs].map((n) => String(n).padStart(2, "0")).join(":");
+  };
+
+  const sessionLoginTimeLabel = issuedAt
+    ? new Date(issuedAt).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
+  const sessionExpiryTimeLabel = expiresAt
+    ? new Date(expiresAt).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
+
+  const cachedAdmin = useCacheStore.getState().admin_console || null;
+
   const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"overview" | "banners" | "broadcast" | "media">(
     "overview",
   );
+  const [isUsingCachedView, setIsUsingCachedView] = useState<boolean>(
+    () => typeof navigator !== "undefined" && !navigator.onLine,
+  );
+  const [cachedAtMs, setCachedAtMs] = useState<number | null>(
+    () => cachedAdmin?.cachedAt || null,
+  );
 
   // Media Vault (Google Drive import & file upload)
-  const [mediaItems, setMediaItems] = useState<AdminMediaRow[]>([]);
+  const [mediaItems, setMediaItems] = useState<AdminMediaRow[]>(
+    () => (Array.isArray(cachedAdmin?.media) ? cachedAdmin.media : []),
+  );
   const [loadingMedia, setLoadingMedia] = useState(false);
   const [driveImportInput, setDriveImportInput] = useState("");
   const [driveImportLabel, setDriveImportLabel] = useState("");
@@ -187,14 +337,41 @@ export const AdminConsolePage: React.FC = () => {
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
   // Stats & Users
-  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [stats, setStats] = useState<AdminStats | null>(
+    () => cachedAdmin?.stats || null,
+  );
   const [loadingStats, setLoadingStats] = useState(false);
   const [userSearch, setUserSearch] = useState("");
-  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [users, setUsers] = useState<AdminUserRow[]>(
+    () => (Array.isArray(cachedAdmin?.users) ? cachedAdmin.users : []),
+  );
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [userSortBy, setUserSortBy] = useState<
+    | "last_active_desc"
+    | "last_active_asc"
+    | "newest"
+    | "devices_desc"
+    | "fcm_desc"
+    | "name_asc"
+  >("last_active_desc");
+  const [userFilters, setUserFilters] = useState({
+    hasFcm: false,
+    multiDevice: false,
+    noDevices: false,
+    inactive30d: false,
+    excludedOnly: false,
+  });
+  const [deleteTargetUser, setDeleteTargetUser] = useState<AdminUserRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState<"inactivity" | "admin">("inactivity");
+  const [deleteNote, setDeleteNote] = useState("");
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [sendingDemoMails, setSendingDemoMails] = useState(false);
 
   // Banners
-  const [banners, setBanners] = useState<AdminBannerRow[]>([]);
+  const [banners, setBanners] = useState<AdminBannerRow[]>(
+    () => (Array.isArray(cachedAdmin?.banners) ? cachedAdmin.banners : []),
+  );
   const [loadingBanners, setLoadingBanners] = useState(false);
   const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
   const [bannerTitle, setBannerTitle] = useState("");
@@ -212,6 +389,7 @@ export const AdminConsolePage: React.FC = () => {
   const [bannerActive, setBannerActive] = useState(true);
   const [bannerPriority, setBannerPriority] = useState(10);
   const [bannerExpiryDays, setBannerExpiryDays] = useState<string>("14");
+  const [editingBannerEndsAt, setEditingBannerEndsAt] = useState<string | null>(null);
   const [savingBanner, setSavingBanner] = useState(false);
 
   // FCM Broadcast
@@ -224,12 +402,96 @@ export const AdminConsolePage: React.FC = () => {
     "all" | "missing_birthday" | "missing_password" | "self_test" | "custom_list"
   >("all");
   const [includeEmailsText, setIncludeEmailsText] = useState("");
-  const [exceptionEmails, setExceptionEmails] = useState<string[]>([]);
+  const [exceptionEmails, setExceptionEmails] = useState<string[]>(
+    () => (Array.isArray(cachedAdmin?.exceptionEmails) ? cachedAdmin.exceptionEmails : []),
+  );
   const [exceptionInput, setExceptionInput] = useState("");
+  const [showExcludeChecklist, setShowExcludeChecklist] = useState(false);
+  const [excludeChecklistSearch, setExcludeChecklistSearch] = useState("");
   const [previewResult, setPreviewResult] =
-    useState<BroadcastPreviewResult | null>(null);
+    useState<BroadcastPreviewResult | null>(() => cachedAdmin?.previewResult || null);
   const [previewingFcm, setPreviewingFcm] = useState(false);
   const [sendingFcm, setSendingFcm] = useState(false);
+
+  const activeFilterCount = useMemo(() => {
+    const checkedCount = Object.values(userFilters).filter(Boolean).length;
+    return checkedCount + (userSortBy !== "last_active_desc" ? 1 : 0);
+  }, [userFilters, userSortBy]);
+
+  const filteredAndSortedUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+    const list = users.filter((u) => {
+      if (q) {
+        const deviceMatch = (u.devices || []).some(
+          (d) =>
+            d.name.toLowerCase().includes(q) ||
+            (d.location || "").toLowerCase().includes(q),
+        );
+        const matchesQuery =
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          (u.rollNumber || "").toLowerCase().includes(q) ||
+          (u.department || "").toLowerCase().includes(q) ||
+          deviceMatch;
+        if (!matchesQuery) return false;
+      }
+
+      if (userFilters.hasFcm && u.activePushDevices <= 0) return false;
+      const devCount = u.devices?.length ?? u.activeSessionsCount ?? 0;
+      if (userFilters.multiDevice && devCount < 2) return false;
+      if (userFilters.noDevices && devCount > 0) return false;
+      if (userFilters.inactive30d) {
+        const lastMs = u.lastActiveAt ? new Date(u.lastActiveAt).getTime() : 0;
+        if (lastMs > thirtyDaysAgoMs) return false;
+      }
+      if (
+        userFilters.excludedOnly &&
+        !exceptionEmails.includes(u.email.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const getTimeMs = (iso?: string | null) =>
+      iso ? new Date(iso).getTime() || 0 : 0;
+
+    list.sort((a, b) => {
+      switch (userSortBy) {
+        case "last_active_asc": {
+          const aTime = getTimeMs(a.lastActiveAt);
+          const bTime = getTimeMs(b.lastActiveAt);
+          if (aTime !== bTime) return aTime - bTime;
+          return a.name.localeCompare(b.name);
+        }
+        case "newest":
+          return getTimeMs(b.createdAt) - getTimeMs(a.createdAt);
+        case "devices_desc": {
+          const aDev = a.devices?.length ?? a.activeSessionsCount ?? 0;
+          const bDev = b.devices?.length ?? b.activeSessionsCount ?? 0;
+          if (bDev !== aDev) return bDev - aDev;
+          return getTimeMs(b.lastActiveAt) - getTimeMs(a.lastActiveAt);
+        }
+        case "fcm_desc":
+          if (b.activePushDevices !== a.activePushDevices) {
+            return b.activePushDevices - a.activePushDevices;
+          }
+          return getTimeMs(b.lastActiveAt) - getTimeMs(a.lastActiveAt);
+        case "name_asc":
+          return a.name.localeCompare(b.name);
+        case "last_active_desc":
+        default: {
+          const diff = getTimeMs(b.lastActiveAt) - getTimeMs(a.lastActiveAt);
+          if (diff !== 0) return diff;
+          return getTimeMs(b.createdAt) - getTimeMs(a.createdAt);
+        }
+      }
+    });
+
+    return list;
+  }, [users, userSearch, userFilters, userSortBy, exceptionEmails]);
 
   const normalizedBannerPreviewUrl = useMemo(
     () => normalizePreviewImageUrl(bannerImageUrl),
@@ -240,12 +502,38 @@ export const AdminConsolePage: React.FC = () => {
     [fcmImageUrl],
   );
 
+  const persistAdminCache = useCallback((patch: Record<string, any>) => {
+    const prev = useCacheStore.getState().admin_console || {};
+    const now = Date.now();
+    useCacheStore.getState().setCache("admin_console", {
+      ...prev,
+      ...patch,
+      cachedAt: now,
+    });
+    setCachedAtMs(now);
+  }, []);
+
   const handleAdminApiError = useCallback(
-    (err: any, fallback: string) => {
+    (err: any, fallback: string, hasCachedData: boolean = false) => {
       const code = err?.response?.data?.code;
       if (code === "ADMIN_OTP_REQUIRED" || err?.response?.status === 403) {
         clearAdminLocal();
         setIsOtpModalOpen(true);
+        toast.error(err?.response?.data?.message || fallback);
+        return;
+      }
+      const isNetworkOrServerDown =
+        (typeof navigator !== "undefined" && !navigator.onLine) ||
+        !err?.response ||
+        err?.response?.status >= 500 ||
+        err?.code === "ERR_NETWORK" ||
+        err?.code === "ECONNABORTED";
+      if (isNetworkOrServerDown) {
+        setIsUsingCachedView(true);
+        if (hasCachedData) {
+          // Keep cached data navigable across all tabs without spamming repeated failure toasts
+          return;
+        }
       }
       toast.error(err?.response?.data?.message || fallback);
     },
@@ -254,67 +542,131 @@ export const AdminConsolePage: React.FC = () => {
 
   const fetchStats = useCallback(async () => {
     if (!useAdminStore.getState().isAdminSessionValid()) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsUsingCachedView(true);
+      return;
+    }
     setLoadingStats(true);
     try {
       const res = await api.get("/admin/stats", {
         headers: useAdminStore.getState().getAdminHeaders(),
       } as any);
       setStats(res.data);
+      setIsUsingCachedView(false);
+      persistAdminCache({ stats: res.data });
     } catch (err: any) {
-      handleAdminApiError(err, "Failed to load admin analytics.");
+      const hasCached = Boolean(useCacheStore.getState().admin_console?.stats);
+      handleAdminApiError(err, "Failed to load admin analytics.", hasCached);
     } finally {
       setLoadingStats(false);
     }
-  }, [handleAdminApiError]);
+  }, [handleAdminApiError, persistAdminCache]);
 
   const fetchUsers = useCallback(
     async (queryStr = "") => {
       if (!useAdminStore.getState().isAdminSessionValid()) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsUsingCachedView(true);
+        return;
+      }
       setLoadingUsers(true);
       try {
         const res = await api.get(
-          `/admin/users?search=${encodeURIComponent(queryStr)}&limit=50`,
+          `/admin/users?search=${encodeURIComponent(queryStr)}&limit=200`,
           { headers: useAdminStore.getState().getAdminHeaders() } as any,
         );
-        setUsers(Array.isArray(res.data?.users) ? res.data.users : []);
+        const list = Array.isArray(res.data?.users) ? res.data.users : [];
+        setUsers(list);
+        setIsUsingCachedView(false);
+        if (!queryStr.trim()) {
+          persistAdminCache({ users: list });
+        }
       } catch (err: any) {
-        handleAdminApiError(err, "Failed to load user roster.");
+        const hasCached =
+          Array.isArray(useCacheStore.getState().admin_console?.users) &&
+          useCacheStore.getState().admin_console!.users!.length > 0;
+        handleAdminApiError(err, "Failed to load user roster.", hasCached);
       } finally {
         setLoadingUsers(false);
       }
     },
-    [handleAdminApiError],
+    [handleAdminApiError, persistAdminCache],
   );
 
   const fetchBanners = useCallback(async () => {
     if (!useAdminStore.getState().isAdminSessionValid()) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsUsingCachedView(true);
+      return;
+    }
     setLoadingBanners(true);
     try {
       const res = await api.get("/admin/banners", {
         headers: useAdminStore.getState().getAdminHeaders(),
       } as any);
-      setBanners(Array.isArray(res.data) ? res.data : []);
+      const list = Array.isArray(res.data) ? res.data : [];
+      setBanners(list);
+      setIsUsingCachedView(false);
+      persistAdminCache({ banners: list });
     } catch (err: any) {
-      handleAdminApiError(err, "Failed to load banners.");
+      const hasCached = Boolean(useCacheStore.getState().admin_console?.banners);
+      handleAdminApiError(err, "Failed to load banners.", hasCached);
     } finally {
       setLoadingBanners(false);
     }
-  }, [handleAdminApiError]);
+  }, [handleAdminApiError, persistAdminCache]);
 
   const fetchMedia = useCallback(async () => {
     if (!useAdminStore.getState().isAdminSessionValid()) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsUsingCachedView(true);
+      return;
+    }
     setLoadingMedia(true);
     try {
       const res = await api.get("/admin/media", {
         headers: useAdminStore.getState().getAdminHeaders(),
       } as any);
-      setMediaItems(Array.isArray(res.data?.media) ? res.data.media : []);
+      const list = Array.isArray(res.data?.media) ? res.data.media : [];
+      setMediaItems(list);
+      setIsUsingCachedView(false);
+      persistAdminCache({ media: list });
     } catch (err: any) {
-      handleAdminApiError(err, "Failed to load Media Vault.");
+      const hasCached = Boolean(useCacheStore.getState().admin_console?.media);
+      handleAdminApiError(err, "Failed to load Media Vault.", hasCached);
     } finally {
       setLoadingMedia(false);
     }
-  }, [handleAdminApiError]);
+  }, [handleAdminApiError, persistAdminCache]);
+
+  useEffect(() => {
+    persistAdminCache({ exceptionEmails });
+  }, [exceptionEmails, persistAdminCache]);
+
+  useEffect(() => {
+    if (previewResult) {
+      persistAdminCache({ previewResult });
+    }
+  }, [previewResult, persistAdminCache]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsUsingCachedView(false);
+      if (isEligible && isVerified) {
+        fetchStats();
+        fetchUsers(userSearch);
+        fetchBanners();
+        fetchMedia();
+      }
+    };
+    const onOffline = () => setIsUsingCachedView(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [isEligible, isVerified, userSearch, fetchStats, fetchUsers, fetchBanners, fetchMedia]);
 
   useEffect(() => {
     if (!isEligible) {
@@ -372,6 +724,7 @@ export const AdminConsolePage: React.FC = () => {
     setBannerActive(true);
     setBannerPriority(10);
     setBannerExpiryDays("14");
+    setEditingBannerEndsAt(null);
   };
 
   const handleSaveBanner = async (e: React.FormEvent) => {
@@ -384,9 +737,11 @@ export const AdminConsolePage: React.FC = () => {
     try {
       const days = Number(bannerExpiryDays);
       const endsAt =
-        bannerExpiryDays !== "none" && Number.isFinite(days) && days > 0
-          ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-          : null;
+        bannerExpiryDays === "keep"
+          ? editingBannerEndsAt
+          : bannerExpiryDays !== "none" && Number.isFinite(days) && days > 0
+            ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+            : null;
 
       const payload = {
         title: bannerTitle.trim(),
@@ -524,32 +879,92 @@ export const AdminConsolePage: React.FC = () => {
       const res = await api.post("/admin/broadcast", payload, {
         headers: getAdminHeaders(),
       } as any);
+      const purgedCount = Number(res.data?.purgedTokensCount || 0);
+      const liveTargetTokens =
+        res.data?.updatedTargetTokenCount ?? res.data?.targetTokenCount ?? 0;
+      const livePushUsers =
+        res.data?.updatedPushReadyUsersCount ?? res.data?.pushReadyUsersCount ?? 0;
       triggerDynamicHUD({
         type: "success",
         title: "Broadcast Dispatched",
-        subtitle: `${res.data?.successCount || 0}/${res.data?.targetTokenCount || 0} devices • ${res.data?.excludedUsersCount || 0} skipped`,
+        subtitle: `${res.data?.successCount || 0}/${res.data?.targetTokenCount || 0} devices • ${purgedCount > 0 ? `${purgedCount} dead unlinked` : `${res.data?.excludedUsersCount || 0} skipped`}`,
         durationMs: 4200,
       });
       toast.success(
-        `Delivered to ${res.data?.successCount || 0}/${res.data?.targetTokenCount || 0} devices (audit email sent).`,
+        `Delivered to ${res.data?.successCount || 0}/${res.data?.targetTokenCount || 0} devices${
+          purgedCount > 0 ? ` (${purgedCount} unsuccessful FCM token${purgedCount > 1 ? "s" : ""} unlinked)` : ""
+        }.`,
       );
       setPreviewResult({
         totalMatchedUsers: res.data?.totalMatchedUsers || 0,
         excludedUsersCount: res.data?.excludedUsersCount || 0,
         excludedUsers: res.data?.excludedUsers || [],
         eligibleUsersCount: res.data?.eligibleUsersCount || 0,
-        pushReadyUsersCount: res.data?.pushReadyUsersCount || 0,
-        targetTokenCount: res.data?.targetTokenCount || 0,
+        pushReadyUsersCount: livePushUsers,
+        targetTokenCount: liveTargetTokens,
         sampleRecipients: res.data?.sampleRecipients || [],
         resolvedTitle: res.data?.resolvedTitle || resolveEmojis(fcmTitle.trim()) || null,
         resolvedBody: res.data?.resolvedBody || resolveEmojis(fcmBody.trim()) || null,
         resolvedImageUrl: res.data?.resolvedImageUrl || null,
         resolvedRoute: res.data?.resolvedRoute || null,
       });
+      // Immediately re-sync updated live FCM counts from DB after any token unlinks
+      Promise.all([fetchStats(), fetchUsers(userSearch)]).catch(() => {});
     } catch (err: any) {
       handleAdminApiError(err, "Failed to dispatch FCM broadcast.");
     } finally {
       setSendingFcm(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTargetUser) return;
+    setDeletingUser(true);
+    try {
+      await api.delete(`/admin/users/${deleteTargetUser.id}`, {
+        headers: getAdminHeaders(),
+        data: {
+          reason: deleteReason,
+          note: deleteNote.trim() || undefined,
+        },
+      } as any);
+      triggerDynamicHUD({
+        type: "success",
+        title: "Account Terminated",
+        subtitle: `${deleteTargetUser.email} purged from database`,
+        durationMs: 3800,
+      });
+      toast.success(
+        `Deleted ${deleteTargetUser.email} and sent ${
+          deleteReason === "inactivity" ? "inactivity" : "admin"
+        } termination email.`,
+      );
+      setUsers((prev) => prev.filter((item) => item.id !== deleteTargetUser.id));
+      setDeleteTargetUser(null);
+      setDeleteNote("");
+      Promise.all([fetchStats(), fetchUsers(userSearch)]).catch(() => {});
+    } catch (err: any) {
+      handleAdminApiError(err, "Failed to terminate user account.");
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
+  const handleSendDemoTerminationMails = async () => {
+    setSendingDemoMails(true);
+    try {
+      const res = await api.post(
+        "/admin/users/demo-termination-emails",
+        { email: user?.email },
+        { headers: getAdminHeaders() } as any,
+      );
+      toast.success(
+        `Demo inactivity & admin termination emails sent to ${res.data?.targetEmail || user?.email}.`,
+      );
+    } catch (err: any) {
+      handleAdminApiError(err, "Failed to send demo termination emails.");
+    } finally {
+      setSendingDemoMails(false);
     }
   };
 
@@ -663,13 +1078,40 @@ export const AdminConsolePage: React.FC = () => {
               <h1 className="text-2xl md:text-3xl font-extrabold text-foreground tracking-tight truncate">
                 Admin Console
               </h1>
-              <p className="text-xs text-muted-foreground font-medium truncate">
+              <p className="text-xs text-muted-foreground font-medium break-words">
                 {user?.email}
+                {isVerified && sessionLoginTimeLabel
+                  ? ` • Logged in ${sessionLoginTimeLabel}`
+                  : ""}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {isVerified && expiresAt && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-mono font-bold border shadow-xs tabular-nums ${
+                  sessionRemainingSec <= 120
+                    ? "bg-card text-rose-600 dark:bg-rose-500/12 dark:text-rose-300 border-rose-500/45 dark:border-rose-500/30 animate-pulse"
+                    : sessionRemainingSec <= 900
+                      ? "bg-card text-amber-700 dark:bg-amber-500/12 dark:text-amber-300 border-amber-500/45 dark:border-amber-500/30"
+                      : "bg-card text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300 border-emerald-600/35 dark:border-emerald-500/25"
+                }`}
+                title={`2h Admin Session${sessionLoginTimeLabel ? ` • Logged in ${sessionLoginTimeLabel}` : ""}${sessionExpiryTimeLabel ? ` • Expires ${sessionExpiryTimeLabel}` : ""}`}
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>{formatSessionRemaining(sessionRemainingSec)} left</span>
+              </span>
+            )}
+            {isUsingCachedView && (
+              <span
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-card text-amber-700 dark:bg-amber-500/10 dark:text-amber-300 border border-amber-500/45 dark:border-amber-500/30 shadow-xs"
+                title={cachedAtMs ? `Showing cached snapshot from ${new Date(cachedAtMs).toLocaleTimeString()}` : "Offline cached view"}
+              >
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span>Cached View</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -862,11 +1304,16 @@ export const AdminConsolePage: React.FC = () => {
                   </h2>
                   <div className="bg-card border border-border/70 rounded-2xl shadow-md overflow-hidden">
                     <div className="p-4 border-b border-border/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <span className="text-sm font-bold text-foreground">
-                        Registered Accounts
-                      </span>
                       <div className="flex items-center gap-2">
-                        <div className="relative flex-1 sm:w-64">
+                        <span className="text-sm font-bold text-foreground">
+                          Registered Accounts
+                        </span>
+                        <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                          {filteredAndSortedUsers.length}/{users.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative flex-1 sm:w-56">
                           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                           <input
                             type="text"
@@ -881,58 +1328,315 @@ export const AdminConsolePage: React.FC = () => {
                         </div>
                         <button
                           type="button"
+                          onClick={() => setIsFilterOpen((prev) => !prev)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition border ${
+                            isFilterOpen || activeFilterCount > 0
+                              ? "bg-primary text-primary-foreground border-primary/80 hover:brightness-95"
+                              : "bg-muted/60 hover:bg-muted text-foreground border-border/70"
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>
+                            Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => fetchUsers(userSearch)}
                           disabled={loadingUsers}
-                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-primary text-primary-foreground hover:brightness-95 cursor-pointer transition"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-muted/60 hover:bg-muted text-foreground border border-border/70 cursor-pointer transition disabled:opacity-50"
+                          title="Reload registered accounts from server"
                         >
-                          {loadingUsers ? "..." : "Filter"}
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? "animate-spin" : ""}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSendDemoTerminationMails}
+                          disabled={sendingDemoMails}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-muted/60 hover:bg-muted text-foreground border border-border/70 cursor-pointer transition disabled:opacity-50"
+                          title="Send sample session inactivity, account inactivity, and admin termination emails to your root admin inbox"
+                        >
+                          {sendingDemoMails ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Mail className="w-3.5 h-3.5" />
+                          )}
+                          Demo Mails
                         </button>
                       </div>
                     </div>
 
-                    <div className="divide-y divide-border/50 max-h-96 overflow-y-auto">
-                      {users.map((u) => {
-                        const isExcluded = exceptionEmails.includes(u.email.toLowerCase());
-                        return (
-                          <div
-                            key={u.id}
-                            className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-muted/25 transition-colors"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-semibold text-foreground truncate">
-                                  {u.name}
-                                </span>
-                                {u.rollNumber && (
-                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                                    {u.rollNumber}
-                                  </span>
-                                )}
-                                {u.activePushDevices > 0 && (
-                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-bold">
-                                    {u.activePushDevices} FCM
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-muted-foreground truncate mt-0.5">
-                                {u.email}
-                                {u.department ? ` • ${u.department}` : ""}
-                              </div>
+                    {isFilterOpen && (
+                      <div className="p-4 bg-muted/25 border-b border-border/60 space-y-3.5 text-xs">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground font-bold block">
+                              Filter Checkboxes
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {[
+                                {
+                                  key: "hasFcm" as const,
+                                  label: "Active FCM Push Ready",
+                                },
+                                {
+                                  key: "multiDevice" as const,
+                                  label: "Multiple Devices (2+)",
+                                },
+                                {
+                                  key: "noDevices" as const,
+                                  label: "No Active Devices (0)",
+                                },
+                                {
+                                  key: "inactive30d" as const,
+                                  label: "Inactive 30+ Days",
+                                },
+                                {
+                                  key: "excludedOnly" as const,
+                                  label: "Excluded from FCM",
+                                },
+                              ].map((opt) => (
+                                <label
+                                  key={opt.key}
+                                  className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition ${
+                                    userFilters[opt.key]
+                                      ? "bg-primary/10 border-primary/40 text-foreground font-semibold"
+                                      : "bg-card/80 border-border/60 text-muted-foreground hover:text-foreground"
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={userFilters[opt.key]}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      setUserFilters((prev) => ({
+                                        ...prev,
+                                        [opt.key]: checked,
+                                        ...(opt.key === "multiDevice" && checked
+                                          ? { noDevices: false }
+                                          : {}),
+                                        ...(opt.key === "noDevices" && checked
+                                          ? { multiDevice: false, hasFcm: false }
+                                          : {}),
+                                      }));
+                                    }}
+                                    className="w-3.5 h-3.5 accent-emerald-500 rounded cursor-pointer shrink-0"
+                                  />
+                                  <span className="text-xs leading-tight">{opt.label}</span>
+                                </label>
+                              ))}
                             </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground font-bold block">
+                              Sort Order
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {[
+                                {
+                                  id: "last_active_desc" as const,
+                                  label: "Last Active (Newest)",
+                                },
+                                {
+                                  id: "last_active_asc" as const,
+                                  label: "Most Inactive First",
+                                },
+                                {
+                                  id: "devices_desc" as const,
+                                  label: "Most Devices First",
+                                },
+                                {
+                                  id: "fcm_desc" as const,
+                                  label: "Most FCM Tokens First",
+                                },
+                                {
+                                  id: "newest" as const,
+                                  label: "Newest Registered",
+                                },
+                                {
+                                  id: "name_asc" as const,
+                                  label: "Name (A → Z)",
+                                },
+                              ].map((s) => (
+                                <label
+                                  key={s.id}
+                                  className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition ${
+                                    userSortBy === s.id
+                                      ? "bg-primary/10 border-primary/40 text-foreground font-semibold"
+                                      : "bg-card/80 border-border/60 text-muted-foreground hover:text-foreground"
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={userSortBy === s.id}
+                                    onChange={() => setUserSortBy(s.id)}
+                                    className="w-3.5 h-3.5 accent-emerald-500 rounded cursor-pointer shrink-0"
+                                  />
+                                  <span className="text-xs leading-tight">{s.label}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/40">
+                          <span className="text-[11px] text-muted-foreground">
+                            Showing <strong className="text-foreground">{filteredAndSortedUsers.length}</strong> of {users.length} accounts
+                          </span>
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => toggleExceptionEmail(u.email)}
-                              className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0 cursor-pointer border transition ${
-                                isExcluded
-                                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35"
-                                  : "bg-muted/50 hover:bg-muted text-foreground border-border/60"
-                              }`}
+                              onClick={() => {
+                                setUserFilters({
+                                  hasFcm: false,
+                                  multiDevice: false,
+                                  noDevices: false,
+                                  inactive30d: false,
+                                  excludedOnly: false,
+                                });
+                                setUserSortBy("last_active_desc");
+                                setUserSearch("");
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-muted hover:bg-muted/80 text-foreground cursor-pointer transition"
                             >
-                              {isExcluded ? "Excluded" : "Exclude from FCM"}
+                              Reset Filters
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIsFilterOpen(false)}
+                              className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-primary text-primary-foreground cursor-pointer hover:brightness-95 transition"
+                            >
+                              Done
                             </button>
                           </div>
-                        );
-                      })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="divide-y divide-border/50 max-h-[34rem] overflow-y-auto">
+                      {filteredAndSortedUsers.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-muted-foreground">
+                          No registered accounts match your selected filters or search query.
+                        </div>
+                      ) : (
+                        filteredAndSortedUsers.map((u) => {
+                          const isExcluded = exceptionEmails.includes(u.email.toLowerCase());
+                          const devices = u.devices || [];
+                          return (
+                            <div
+                              key={u.id}
+                              className="px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs hover:bg-muted/25 transition-colors"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-semibold text-foreground break-words">
+                                    {u.name}
+                                  </span>
+                                  {u.isRootAdmin && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
+                                      ADMIN
+                                    </span>
+                                  )}
+                                  {u.rollNumber && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                                      {u.rollNumber}
+                                    </span>
+                                  )}
+                                  {u.activePushDevices > 0 && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-bold">
+                                      {u.activePushDevices} FCM
+                                    </span>
+                                  )}
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-muted/70 text-muted-foreground">
+                                    {u.activeSessionsCount ?? devices.length} device{(u.activeSessionsCount ?? devices.length) === 1 ? "" : "s"}
+                                  </span>
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                                    Auto-term: {formatInactivityShort(u.autoTerminateMonths)}
+                                  </span>
+                                  <span
+                                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
+                                      u.hasTakenAppTour
+                                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+                                        : "bg-muted text-muted-foreground border-border/60"
+                                    }`}
+                                  >
+                                    {u.hasTakenAppTour ? "Tour Done" : "Tour Pending"}
+                                  </span>
+                                </div>
+                                <div className="text-muted-foreground break-words">
+                                  {u.email}
+                                  {u.department ? ` • ${u.department}` : ""}
+                                </div>
+                                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                  <Clock className="w-3 h-3 text-primary/80 shrink-0" />
+                                  <span className="break-words">
+                                    Last active:{" "}
+                                    <strong className="text-foreground/90 font-medium">
+                                      {formatLastActiveSummary(u.lastActiveAt)}
+                                    </strong>
+                                  </span>
+                                </div>
+                                {devices.length > 0 && (
+                                  <div className="flex flex-col sm:flex-row sm:flex-wrap gap-1.5 pt-0.5 w-full">
+                                    {devices.map((dev, idx) => (
+                                      <span
+                                        key={dev.id || idx}
+                                        className="inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-muted/50 border border-border/60 text-[10.5px] leading-snug text-foreground/90 w-full sm:w-auto max-w-full"
+                                      >
+                                        <span className="mt-0.5 shrink-0">{renderDeviceIcon(dev)}</span>
+                                        <span className="min-w-0 flex-1 break-words">
+                                          <span className="font-medium text-foreground">
+                                            {dev.name}
+                                          </span>
+                                          {dev.location && (
+                                            <span className="text-muted-foreground">
+                                              {" "}• {dev.location}
+                                            </span>
+                                          )}
+                                        </span>
+                                        {dev.hasFcm && (
+                                          <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-bold shrink-0 self-center">
+                                            FCM
+                                          </span>
+                                        )}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 sm:pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExceptionEmail(u.email)}
+                                  className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0 cursor-pointer border transition ${
+                                    isExcluded
+                                      ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35"
+                                      : "bg-muted/50 hover:bg-muted text-foreground border-border/60"
+                                  }`}
+                                >
+                                  {isExcluded ? "Excluded" : "Exclude from FCM"}
+                                </button>
+                                {!u.isRootAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDeleteTargetUser(u);
+                                      setDeleteReason("inactivity");
+                                      setDeleteNote("");
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0 cursor-pointer border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition"
+                                    aria-label={`Delete ${u.email}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1176,6 +1880,11 @@ export const AdminConsolePage: React.FC = () => {
                           onChange={(e) => setBannerExpiryDays(e.target.value)}
                           className="w-full px-3 py-2.5 rounded-xl bg-card border border-border/70 text-xs text-foreground"
                         >
+                          {editingBannerId && editingBannerEndsAt && (
+                            <option value="keep">
+                              Keep current ({new Date(editingBannerEndsAt).toLocaleDateString()})
+                            </option>
+                          )}
                           <option value="1">24 Hours</option>
                           <option value="3">3 Days</option>
                           <option value="7">7 Days</option>
@@ -1402,6 +2111,8 @@ export const AdminConsolePage: React.FC = () => {
                                   setBannerShowOnce(b.showOnce);
                                   setBannerActive(b.isActive);
                                   setBannerPriority(b.priority);
+                                  setEditingBannerEndsAt(b.endsAt || null);
+                                  setBannerExpiryDays(b.endsAt ? "keep" : "none");
                                 }}
                                 className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-muted/60 hover:bg-muted border border-border/60 text-foreground cursor-pointer"
                               >
@@ -1640,13 +2351,45 @@ export const AdminConsolePage: React.FC = () => {
                     )}
 
                     {/* Exception Exclusions */}
-                    <div className="space-y-2 rounded-xl p-3.5 bg-muted/30 border border-border/70">
-                      <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 block">
-                        Excluded Emails
-                      </span>
+                    <div className="space-y-2.5 rounded-xl p-3.5 bg-muted/30 border border-border/70">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                          Excluded Emails{exceptionEmails.length > 0 ? ` (${exceptionEmails.length})` : ""}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowExcludeChecklist((prev) => !prev)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border transition ${
+                              showExcludeChecklist
+                                ? "bg-primary text-primary-foreground border-primary/80"
+                                : "bg-background/80 hover:bg-muted text-foreground border-border/70"
+                            }`}
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            <span>{showExcludeChecklist ? "Hide Checklist" : "Select from Checklist"}</span>
+                          </button>
+                          {exceptionEmails.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExceptionEmails([]);
+                                setPreviewResult(null);
+                              }}
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 cursor-pointer transition"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-2">
                         <input
-                          type="text"
+                          type="search"
+                          name="fcm_exclude_manual"
+                          autoComplete="off"
+                          spellCheck={false}
                           value={exceptionInput}
                           onChange={(e) => setExceptionInput(e.target.value)}
                           onKeyDown={(e) => {
@@ -1666,6 +2409,75 @@ export const AdminConsolePage: React.FC = () => {
                           Add
                         </button>
                       </div>
+
+                      {showExcludeChecklist && (
+                        <div className="rounded-xl bg-card/90 border border-border/70 p-2.5 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <div className="relative flex-1">
+                              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                              <input
+                                type="search"
+                                autoComplete="off"
+                                value={excludeChecklistSearch}
+                                onChange={(e) => setExcludeChecklistSearch(e.target.value)}
+                                aria-label="Search checklist accounts"
+                                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-muted/40 border border-border/60 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
+                              />
+                            </div>
+                          </div>
+                          <div className="max-h-52 overflow-y-auto divide-y divide-border/40 pr-1">
+                            {users
+                              .filter((u) => {
+                                const q = excludeChecklistSearch.trim().toLowerCase();
+                                if (!q) return true;
+                                return (
+                                  u.name.toLowerCase().includes(q) ||
+                                  u.email.toLowerCase().includes(q) ||
+                                  (u.rollNumber || "").toLowerCase().includes(q)
+                                );
+                              })
+                              .map((u) => {
+                                const checked = exceptionEmails.includes(u.email.toLowerCase());
+                                return (
+                                  <label
+                                    key={u.id}
+                                    className={`flex items-center justify-between gap-2 px-2.5 py-2 cursor-pointer rounded-lg transition ${
+                                      checked ? "bg-rose-500/10" : "hover:bg-muted/40"
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleExceptionEmail(u.email)}
+                                        className="w-3.5 h-3.5 accent-rose-500 rounded cursor-pointer shrink-0"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-semibold text-foreground flex items-center gap-1.5 flex-wrap">
+                                          <span className="break-words">{u.name}</span>
+                                          {u.activePushDevices > 0 && (
+                                            <span className="font-mono text-[9px] px-1.5 py-0.2 rounded bg-primary/15 text-primary font-bold shrink-0">
+                                              {u.activePushDevices} FCM
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[11px] font-mono text-muted-foreground break-all">
+                                          {u.email}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    {checked && (
+                                      <span className="text-[10px] font-bold text-rose-600 dark:text-rose-300 shrink-0">
+                                        Excluded
+                                      </span>
+                                    )}
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
+
                       {exceptionEmails.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           {exceptionEmails.map((em) => (
@@ -2010,6 +2822,129 @@ export const AdminConsolePage: React.FC = () => {
               </div>
             )}
           </>
+        )}
+
+        {deleteTargetUser && (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm">
+            <div className="w-full max-w-md bg-card border border-border/80 rounded-2xl shadow-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-foreground">
+                      Terminate User Account
+                    </h3>
+                    <p className="text-xs text-muted-foreground break-words">
+                      {deleteTargetUser.name} ({deleteTargetUser.email})
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !deletingUser && setDeleteTargetUser(null)}
+                  className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground cursor-pointer"
+                  aria-label="Close termination modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-muted/40 border border-border/60 p-3 text-xs space-y-1">
+                <div>
+                  <span className="text-muted-foreground">Last active:</span>{" "}
+                  <strong className="text-foreground">
+                    {formatLastActiveSummary(deleteTargetUser.lastActiveAt)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">User timeout setting:</span>{" "}
+                  <strong className="text-foreground">
+                    {formatInactivityShort(deleteTargetUser.autoTerminateMonths ?? 1)}
+                  </strong>
+                </div>
+                <p className="text-[11px] text-rose-600 dark:text-rose-300 pt-1">
+                  This permanently removes the user row and all linked semesters, subjects, attendance logs, linked sessions, classrooms, notes, and stored documents.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Email Notification Type
+                </p>
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteReason("inactivity")}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      deleteReason === "inactivity"
+                        ? "border-amber-500/60 bg-amber-500/10"
+                        : "border-border/60 bg-muted/20 hover:bg-muted/40"
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-foreground">
+                      Inactivity Termination Mail ({formatInactivityShort(deleteTargetUser.autoTerminateMonths ?? 1)})
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
+                      Notifies them their account exceeded their inactivity choice and explains how to register again and change it in Profile.
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteReason("admin")}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      deleteReason === "admin"
+                        ? "border-rose-500/60 bg-rose-500/10"
+                        : "border-border/60 bg-muted/20 hover:bg-muted/40"
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-foreground">
+                      Account Terminated by Admin Mail
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
+                      Notifies them that an AttendX administrator permanently terminated the account.
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {deleteReason === "admin" && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-muted-foreground">
+                    Optional Note Included in Email
+                  </span>
+                  <input
+                    type="text"
+                    value={deleteNote}
+                    onChange={(e) => setDeleteNote(e.target.value)}
+                    placeholder="Reason for administrative removal"
+                    className="w-full px-3 py-2 rounded-xl bg-muted/40 border border-border/70 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </label>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingUser}
+                  onClick={() => setDeleteTargetUser(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-muted hover:bg-muted/80 text-foreground cursor-pointer transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingUser}
+                  onClick={handleConfirmDeleteUser}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition disabled:opacity-50"
+                >
+                  {deletingUser && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {deletingUser ? "Deleting..." : "Delete User & Send Mail"}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         <AdminModeOtpModal

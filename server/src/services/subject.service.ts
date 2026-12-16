@@ -158,7 +158,7 @@ export class SubjectService {
   }
 
   static async mergeSubjects(userId: string, merges: { targetId: string, sourceId: string }[]) {
-    const results = [];
+    const results: Array<{ targetId: string; sourceId: string; merged: boolean }> = [];
     const remappedIds = new Map<string, string>();
     const resolveRedirectedId = (id: string) => {
       let cur = id;
@@ -170,15 +170,15 @@ export class SubjectService {
       return cur;
     };
 
-    // Execute merges sequentially to avoid deadlocks
-    for (const merge of merges) {
-      const targetId = resolveRedirectedId(merge.targetId);
-      const sourceId = resolveRedirectedId(merge.sourceId);
+    // Execute all merges inside a single outer transaction so partial batches never corrupt state
+    await prisma.$transaction(async (tx) => {
+      for (const merge of merges) {
+        const targetId = resolveRedirectedId(merge.targetId);
+        const sourceId = resolveRedirectedId(merge.sourceId);
 
-      if (!targetId || !sourceId || sourceId === targetId) continue;
-      
-      try {
-        await prisma.$transaction(async (tx) => {
+        if (!targetId || !sourceId || sourceId === targetId) continue;
+
+        try {
           // Verify both exist and belong to the user
           const sourceSub = await tx.subject.findFirst({ where: { id: sourceId, userId } });
           const targetSub = await tx.subject.findFirst({ where: { id: targetId, userId } });
@@ -188,6 +188,13 @@ export class SubjectService {
           }
           if (sourceSub.semesterId && targetSub.semesterId && sourceSub.semesterId !== targetSub.semesterId) {
             throw new Error(`Cannot merge subjects across different semesters: ${sourceId} -> ${targetId}`);
+          }
+
+          if (targetSub.targetAttendance == null && sourceSub.targetAttendance != null) {
+            await tx.subject.update({
+              where: { id: targetId },
+              data: { targetAttendance: sourceSub.targetAttendance },
+            });
           }
           
           // 1. Process Timetable Slots & Slot Deduplication
@@ -209,16 +216,31 @@ export class SubjectService {
             );
 
             if (matchingTargetSlot) {
-              // Re-point references from duplicate slot to matching target slot
+              // Re-point references from duplicate slot to matching target slot, deduplicating same-day slot collisions first
               slotMapping.set(sSlot.id, matchingTargetSlot.id);
               await tx.timetableOverride.updateMany({
                 where: { originalSlotId: sSlot.id },
                 data: { originalSlotId: matchingTargetSlot.id }
               });
-              await tx.attendance.updateMany({
-                where: { timetableSlotId: sSlot.id },
-                data: { timetableSlotId: matchingTargetSlot.id }
+              const sSlotLogs = await tx.attendance.findMany({ where: { timetableSlotId: sSlot.id } });
+              const existingMatchingSlotLogs = await tx.attendance.findMany({
+                where: { subjectId: sourceId, timetableSlotId: matchingTargetSlot.id }
               });
+              const existingDaySet = new Set(
+                existingMatchingSlotLogs.map((l) => `${l.userId}|${new Date(l.date).toISOString().slice(0, 10)}`)
+              );
+              for (const sLog of sSlotLogs) {
+                const k = `${sLog.userId}|${new Date(sLog.date).toISOString().slice(0, 10)}`;
+                if (existingDaySet.has(k)) {
+                  await tx.attendance.delete({ where: { id: sLog.id } });
+                } else {
+                  await tx.attendance.update({
+                    where: { id: sLog.id },
+                    data: { timetableSlotId: matchingTargetSlot.id },
+                  });
+                  existingDaySet.add(k);
+                }
+              }
               await tx.timetableSlot.delete({ where: { id: sSlot.id } });
             } else {
               // Unique slot that target didn't have: transfer ownership to target subject
@@ -306,16 +328,16 @@ export class SubjectService {
           
           // 4. Delete the duplicate source subject cleanly
           await tx.subject.delete({ where: { id: sourceId } });
-        });
-        
-        remappedIds.set(sourceId, targetId);
-        results.push({ targetId, sourceId, merged: true });
-      } catch (error: any) {
-        console.error(`Failed to merge ${sourceId} into ${targetId}:`, error);
-        throw error; // Let the controller catch it for the HTTP response
+
+          remappedIds.set(sourceId, targetId);
+          results.push({ targetId, sourceId, merged: true });
+        } catch (error: any) {
+          console.error(`Failed to merge ${sourceId} into ${targetId}:`, error);
+          throw error; // Roll back the entire outer transaction
+        }
       }
-    }
-    
+    });
+
     return results;
   }
 }

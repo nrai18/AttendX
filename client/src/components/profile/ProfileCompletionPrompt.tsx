@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { User as UserIcon, Gift, X, Sparkles, Check, Lock, Eye, EyeOff } from "lucide-react";
+import { User as UserIcon, Gift, X, Sparkles, Check, Lock, Eye, EyeOff, Clock, ChevronDown } from "lucide-react";
 import { api } from "../../lib/api";
 import { useAuthStore } from "../../stores/authStore";
+import { useSyncStore } from "../../stores/syncStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
 import { useOverlayQueueStore } from "../../stores/overlayQueueStore";
 import { useScrollLock } from "../../hooks/useScrollLock";
@@ -35,12 +36,18 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
   const [nudgeDismissed, setNudgeDismissed] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
   const [name, setName] = useState(user?.name || "");
   const [birthday, setBirthday] = useState(
     user?.birthday ? String(user.birthday).slice(0, 10) : "",
   );
   const [gender, setGender] = useState(user?.gender || "");
   const [department, setDepartment] = useState(user?.department || "");
+  const [autoTerminateMonths, setAutoTerminateMonths] = useState<number>(
+    user?.autoTerminateMonths == null ? 1 : Number(user.autoTerminateMonths),
+  );
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
@@ -51,6 +58,9 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
     setBirthday(user.birthday ? String(user.birthday).slice(0, 10) : "");
     setGender(user.gender || "");
     setDepartment(user.department || "");
+    setAutoTerminateMonths(
+      user.autoTerminateMonths == null ? 1 : Number(user.autoTerminateMonths),
+    );
   }, [user]);
 
   const {
@@ -71,13 +81,24 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
   }, [isAuthenticated, resetQueue]);
 
   useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!_hasHydrated || !isAuthenticated) return;
     if (disabled || !versionGateCleared || isExcludedRoute) {
       setIsSheetOpen(false);
       releaseOverlay("profile");
       return;
     }
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
+    if (isOffline) {
       setIsSheetOpen(false);
       releaseOverlay("profile");
       markProfileResolved(true);
@@ -108,6 +129,8 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
     disabled,
     versionGateCleared,
     isExcludedRoute,
+    isOffline,
+    activeOverlay,
     claimOverlay,
     releaseOverlay,
     markProfileResolved,
@@ -123,12 +146,13 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
 
   useEffect(() => {
     const onOpen = () => {
+      if (!missingDetails || isOffline) return;
       if (!claimOverlay("profile", { force: true })) return;
       setIsSheetOpen(true);
     };
     window.addEventListener("attendx-open-profile-prompt", onOpen);
     return () => window.removeEventListener("attendx-open-profile-prompt", onOpen);
-  }, [claimOverlay]);
+  }, [claimOverlay, missingDetails, isOffline]);
 
   useScrollLock(isSheetOpen);
 
@@ -162,6 +186,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
       }
       if (gender) payload.gender = gender;
       if (department.trim()) payload.department = department.trim();
+      payload.autoTerminateMonths = autoTerminateMonths === 0 ? null : autoTerminateMonths;
       if (trimmedPass.length >= 6) payload.newPassword = trimmedPass;
 
       const res = await api.patch("/users/me", payload);
@@ -206,7 +231,9 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
     }
   };
 
-  const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+  const isPeerSyncPillVisible = useSyncStore((s) =>
+    Boolean(s.activeCode && s.expiresAt && s.expiresAt > Date.now() && !s.pillDismissed),
+  );
   if (!missingDetails || disabled || !versionGateCleared || isExcludedRoute || isOffline || typeof document === "undefined") {
     return null;
   }
@@ -230,7 +257,7 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
               exit={{ y: 64, opacity: 0 }}
               transition={{ type: "spring", stiffness: 300, damping: 28 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#0e1411] text-white border border-white/15 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl space-y-4"
+              className="preserve-dark w-full sm:max-w-md max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top,0px))] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#0e1411] text-white border border-white/15 p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl space-y-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -328,6 +355,30 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
                   />
                 </label>
 
+                <label className="block space-y-1">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-white/65 flex items-center gap-1.5">
+                    <Clock className="w-3 h-3 text-[#b7f357]" />
+                    Auto-Log Out Inactive Sessions
+                  </span>
+                  <div className="relative">
+                    <select
+                      value={autoTerminateMonths}
+                      onChange={(e) => setAutoTerminateMonths(Number(e.target.value))}
+                      className="w-full appearance-none px-3 py-2.5 pr-8 rounded-xl bg-[#181f0e] border border-white/15 text-white focus:outline-none text-xs cursor-pointer"
+                    >
+                      <option value={1}>1 month (Default)</option>
+                      <option value={3}>3 months</option>
+                      <option value={6}>6 months</option>
+                      <option value={12}>1 year</option>
+                      <option value={0}>Never</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-white/50 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  </div>
+                  <p className="text-[10px] text-white/50 leading-snug">
+                    Signed-in sessions inactive past this window are automatically logged out with an email alert (default: 1 month). Adjust anytime in Edit Profile or Linked Devices.
+                  </p>
+                </label>
+
                 {!user?.hasPassword && (
                   <label className="block space-y-1">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-white/65">
@@ -379,7 +430,13 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
               <div className="pt-1 space-y-2">
                 <button
                   type="submit"
-                  disabled={saving || (!birthday && !gender && newPassword.trim().length < 6)}
+                  disabled={
+                    saving ||
+                    (!birthday &&
+                      !gender &&
+                      newPassword.trim().length < 6 &&
+                      autoTerminateMonths === Number(user?.autoTerminateMonths ?? 1))
+                  }
                   className="w-full py-3 rounded-2xl bg-[#b7f357] hover:brightness-95 disabled:opacity-45 text-[#111509] font-extrabold text-xs sm:text-sm cursor-pointer transition"
                 >
                   {saving ? "Saving..." : "Update Profile"}
@@ -397,14 +454,18 @@ export const ProfileCompletionPrompt: React.FC<{ disabled?: boolean }> = ({
         )}
       </AnimatePresence>
 
-      {/* Floating Bottom Nudge Pill above BottomNav */}
+      {/* Floating Bottom Nudge Pill (kept strictly clear of BottomNav, AttendX AI dock, and PeerSyncTimerPill) */}
       <AnimatePresence>
         {!isSheetOpen && !nudgeDismissed && activeOverlay === null && (
           <motion.div
             initial={{ y: 24, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 24, opacity: 0 }}
-            className="fixed left-3 right-3 sm:left-auto sm:right-6 sm:w-[340px] bottom-[calc(6.15rem+env(safe-area-inset-bottom,0px))] sm:bottom-6 z-[35] rounded-full bg-[#121915]/95 backdrop-blur-xl border border-white/15 px-3 py-2 shadow-2xl flex items-center justify-between gap-2.5 text-white"
+            className={`preserve-dark fixed left-3 right-3 mx-auto max-w-[368px] md:mx-0 md:right-auto md:left-[calc(16rem+1.5rem)] md:w-[min(340px,calc(100vw-16rem-15.5rem))] z-[45] rounded-full bg-[#121915]/95 backdrop-blur-xl border border-white/15 px-3 py-2 shadow-2xl flex items-center justify-between gap-2.5 text-white transition-[bottom] duration-200 ${
+              isPeerSyncPillVisible
+                ? "bottom-[calc(14.5rem+env(safe-area-inset-bottom,0px))] md:bottom-[5.75rem]"
+                : "bottom-[calc(9.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6"
+            }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-full bg-[#b7f357]/15 border border-[#b7f357]/30 text-[#b7f357] flex items-center justify-center shrink-0">

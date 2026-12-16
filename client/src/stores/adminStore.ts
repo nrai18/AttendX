@@ -22,7 +22,27 @@ const ADMIN_SESSION_STORAGE_KEY = "attendx_admin_mode_v1";
 
 interface StoredAdminSession {
   token: string;
+  issuedAt?: number;
   expiresAt: number;
+}
+
+function decodeJwtTimestamps(token: string): {
+  issuedAt: number | null;
+  expiresAt: number | null;
+} {
+  try {
+    const parts = token.split(".");
+    if (parts.length < 2) return { issuedAt: null, expiresAt: null };
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    return {
+      issuedAt: typeof payload?.iat === "number" ? payload.iat * 1000 : null,
+      expiresAt: typeof payload?.exp === "number" ? payload.exp * 1000 : null,
+    };
+  } catch {
+    return { issuedAt: null, expiresAt: null };
+  }
 }
 
 function readStoredSession(): StoredAdminSession | null {
@@ -31,11 +51,18 @@ function readStoredSession(): StoredAdminSession | null {
     const raw = sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredAdminSession;
-    if (!parsed?.token || !parsed?.expiresAt || parsed.expiresAt <= Date.now()) {
+    const jwtTimes = parsed?.token ? decodeJwtTimestamps(parsed.token) : { issuedAt: null, expiresAt: null };
+    const effectiveExpiresAt = parsed?.expiresAt || jwtTimes.expiresAt || 0;
+    const effectiveIssuedAt = parsed?.issuedAt || jwtTimes.issuedAt || undefined;
+    if (!parsed?.token || !effectiveExpiresAt || effectiveExpiresAt <= Date.now()) {
       sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
       return null;
     }
-    return parsed;
+    return {
+      token: parsed.token,
+      issuedAt: effectiveIssuedAt,
+      expiresAt: effectiveExpiresAt,
+    };
   } catch {
     return null;
   }
@@ -46,10 +73,17 @@ const initialSession = readStoredSession();
 interface AdminState {
   mode: AppPrivilegeMode;
   adminToken: string | null;
+  issuedAt: number | null;
   expiresAt: number | null;
   isAdminSessionValid: () => boolean;
   getAdminHeaders: () => Record<string, string>;
-  setAdminSession: (token: string, expiresInSeconds?: number) => void;
+  setAdminSession: (
+    token: string,
+    expiresInSeconds?: number,
+    issuedAt?: number | null,
+    expiresAtOverride?: number | null,
+  ) => void;
+  syncSessionTimestamps: (issuedAt?: number | null, expiresAt?: number | null) => void;
   clearAdminLocal: () => void;
   exitAdminMode: () => Promise<void>;
 }
@@ -57,6 +91,7 @@ interface AdminState {
 export const useAdminStore = create<AdminState>((set, get) => ({
   mode: initialSession ? "admin" : "student",
   adminToken: initialSession?.token || null,
+  issuedAt: initialSession?.issuedAt || null,
   expiresAt: initialSession?.expiresAt || null,
 
   isAdminSessionValid: () => {
@@ -78,18 +113,50 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     return {};
   },
 
-  setAdminSession: (token, expiresInSeconds = 7200) => {
-    const expiresAt = Date.now() + expiresInSeconds * 1000;
+  setAdminSession: (
+    token,
+    expiresInSeconds = 7200,
+    issuedAtOverride = null,
+    expiresAtOverride = null,
+  ) => {
+    const jwtTimes = decodeJwtTimestamps(token);
+    const now = Date.now();
+    const issuedAt = issuedAtOverride ?? jwtTimes.issuedAt ?? now;
+    const expiresAt =
+      expiresAtOverride ?? jwtTimes.expiresAt ?? now + expiresInSeconds * 1000;
     try {
       sessionStorage.setItem(
         ADMIN_SESSION_STORAGE_KEY,
-        JSON.stringify({ token, expiresAt }),
+        JSON.stringify({ token, issuedAt, expiresAt }),
       );
     } catch {}
     set({
       mode: "admin",
       adminToken: token,
+      issuedAt,
       expiresAt,
+    });
+  },
+
+  syncSessionTimestamps: (issuedAtOverride, expiresAtOverride) => {
+    const { adminToken, issuedAt: curIssued, expiresAt: curExpires } = get();
+    if (!adminToken) return;
+    const nextIssued = issuedAtOverride ?? curIssued;
+    const nextExpires = expiresAtOverride ?? curExpires;
+    if (!nextExpires) return;
+    try {
+      sessionStorage.setItem(
+        ADMIN_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          token: adminToken,
+          issuedAt: nextIssued || undefined,
+          expiresAt: nextExpires,
+        }),
+      );
+    } catch {}
+    set({
+      issuedAt: nextIssued ?? null,
+      expiresAt: nextExpires,
     });
   },
 
@@ -100,6 +167,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     set({
       mode: "student",
       adminToken: null,
+      issuedAt: null,
       expiresAt: null,
     });
   },

@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from "../utils/jwt";
 import { EmailService } from "./email.service";
 import { CacheService } from "./cache.service";
+import { UserService } from "./user.service";
 import jwt from "jsonwebtoken";
 import { isRootAdminEmail } from "../config/admin";
 import { maskEmail } from "../utils/logSanitizer";
@@ -54,6 +55,7 @@ export class AuthService {
         name: data.name,
           avatarUrl: `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(data.name)}`,
           targetAttendance: parseInt(process.env.DEFAULT_TARGET_ATTENDANCE || "75"),
+          autoTerminateMonths: 1,
       },
     });
 
@@ -146,6 +148,7 @@ export class AuthService {
           name: payload.name || "User",
             avatarUrl: payload.picture || `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(payload.name || "User")}`,
             targetAttendance: parseInt(process.env.DEFAULT_TARGET_ATTENDANCE || "75"),
+            autoTerminateMonths: 1,
         },
       });
 
@@ -219,13 +222,7 @@ export class AuthService {
           EmailService.sendNewDeviceLoginEmail(user.email, user.name, deviceName, timeStr);
         }
 
-        if (user.autoTerminateMonths) {
-          const cutoffDate = new Date();
-          cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
-          await prisma.refreshToken.deleteMany({
-            where: { userId: user.id, lastActive: { lt: cutoffDate }, id: { not: sessionId } },
-          });
-        }
+        await UserService.pruneInactiveSessionsForUser(user.id, sessionId);
 
         if (reqSnapshot) {
           const enriched = await getDeviceDetails(reqSnapshot);
@@ -283,6 +280,30 @@ export class AuthService {
     const user = tokenRecord.user;
     if (!user) throw new Error("User not found");
 
+    if (user.autoTerminateMonths && user.autoTerminateMonths > 0) {
+      const cutoffDate = new Date();
+      cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
+      if (tokenRecord.lastActive < cutoffDate) {
+        await prisma.refreshToken.deleteMany({ where: { id: sessionId } }).catch(() => {});
+        try {
+          const { invalidateSessionCache } = require("../middleware/authenticate");
+          invalidateSessionCache(sessionId);
+        } catch {}
+        CacheService.del(user.id, "user:sessions").catch(() => {});
+        const deviceName = `${tokenRecord.browser || tokenRecord.deviceType || "App"} on ${tokenRecord.os || "Device"}`;
+        if (user.email) {
+          EmailService.sendSessionTerminatedInactivityEmail(user.email, {
+            name: user.name,
+            deviceName,
+            location: tokenRecord.location,
+            lastActiveAt: tokenRecord.lastActive,
+            inactivityMonths: user.autoTerminateMonths,
+          }).catch(() => {});
+        }
+        throw new Error("Session terminated due to inactivity. Please login again.");
+      }
+    }
+
     try {
       const { clearSessionRevocation } = require("../middleware/authenticate");
       clearSessionRevocation(sessionId);
@@ -290,12 +311,13 @@ export class AuthService {
 
     // Disable strict token rotation to prevent flaky mobile network logouts (Token Reuse false positives)
     const accessToken = generateAccessToken(user.id, user.role, sessionId);
+    const reqSnapshot = req ? { headers: { ...(req.headers || {}) }, ip: req.ip } : undefined;
 
     // Update session metadata & clean up old sessions asynchronously in the background so /auth/refresh returns immediately
     (async () => {
       try {
         const { getDeviceDetails } = require("../utils/device");
-        const { userAgent, ipAddress, location, os, browser, deviceType } = await getDeviceDetails(req);
+        const { userAgent, ipAddress, location, os, browser, deviceType } = await getDeviceDetails(reqSnapshot);
         let finalLocation = location;
         if (!location || location === "Unknown Location" || location === "Local Network" || location.includes("Asia")) {
           if (tokenRecord.location && tokenRecord.location !== "Unknown Location") {
@@ -303,13 +325,7 @@ export class AuthService {
           }
         }
 
-        if (user.autoTerminateMonths) {
-          const cutoffDate = new Date();
-          cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
-          await prisma.refreshToken.deleteMany({
-            where: { userId: user.id, lastActive: { lt: cutoffDate }, id: { not: sessionId } }
-          });
-        }
+        await UserService.pruneInactiveSessionsForUser(user.id, sessionId);
 
         await prisma.refreshToken.update({
           where: { id: sessionId },

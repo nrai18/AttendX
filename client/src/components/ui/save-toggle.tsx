@@ -65,7 +65,9 @@ export const SaveToggle: React.FC<SaveToggleProps> = ({
   const { theme } = useThemeStore();
 
   const cfg = SIZE_CONFIG[size];
-  const stableWidth = Math.max(cfg.idleWidth, cfg.savedWidth);
+  const charPx = size === 'lg' ? 10 : size === 'md' ? 9 : 8.5;
+  const estimatedTextWidth = Math.ceil(Math.max(idleText.length, savedText.length) * charPx) + 34;
+  const stableWidth = Math.max(cfg.idleWidth, cfg.savedWidth, estimatedTextWidth);
 
   useEffect(() => {
     onStatusChange?.(status);

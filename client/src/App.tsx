@@ -590,23 +590,47 @@ export function App() {
 
       let agenda = todayCache?.agenda || [];
       if (agenda.length === 0) {
-        const jsDay = today.getDay();
-        const dbDay = jsDay === 0 ? 6 : jsDay - 1;
-        const todaySlots = weeklySlots
-          .filter((s: any) => s.dayOfWeek === dbDay && !s.validUntil)
-          .sort((a: any, b: any) => (a.startTime || '').localeCompare(b.startTime || ''));
+        const eventsList: any[] =
+          state.events?.length > 0 ? state.events : (cache.semester?.events || []);
+        const isOffToday = Boolean(
+          todayCache?.todayStatus?.isHoliday || todayCache?.todayStatus?.isExam,
+        );
+        const semEndIso = cache.semester?.activeSemester?.endDate
+          ? String(cache.semester.activeSemester.endDate).slice(0, 10)
+          : '';
+        let ltdIso = '';
+        for (const ev of eventsList) {
+          if (
+            /last\s*(teaching|working)\s*day|last\s*day\s*of\s*(?:teaching|classes)/i.test(
+              String(ev?.title || ''),
+            )
+          ) {
+            const d = String(ev?.endDate || ev?.date || '').slice(0, 10);
+            if (d && (!ltdIso || d > ltdIso)) ltdIso = d;
+          }
+        }
+        const isPastTeaching =
+          (ltdIso && todayStr > ltdIso) || (semEndIso && todayStr > semEndIso);
 
-        if (todaySlots.length > 0) {
-          agenda = todaySlots.map((s: any, idx: number) => ({
-            id: s.id || `slot_${idx}`,
-            subjectId: s.subjectId,
-            subject: s.subject || state.subjects.find(sub => sub.id === s.subjectId || sub.subjectId === s.subjectId) || { id: s.subjectId, name: s.subjectName || "Scheduled Class" },
-            startTime: s.startTime,
-            endTime: s.endTime,
-            room: s.room,
-            type: "slot",
-            status: null,
-          }));
+        if (!isOffToday && !isPastTeaching) {
+          const jsDay = today.getDay();
+          const dbDay = jsDay === 0 ? 6 : jsDay - 1;
+          const todaySlots = weeklySlots
+            .filter((s: any) => s.dayOfWeek === dbDay && !s.validUntil)
+            .sort((a: any, b: any) => (a.startTime || '').localeCompare(b.startTime || ''));
+
+          if (todaySlots.length > 0) {
+            agenda = todaySlots.map((s: any, idx: number) => ({
+              id: s.id || `slot_${idx}`,
+              subjectId: s.subjectId,
+              subject: s.subject || state.subjects.find(sub => sub.id === s.subjectId || sub.subjectId === s.subjectId) || { id: s.subjectId, name: s.subjectName || "Scheduled Class" },
+              startTime: s.startTime,
+              endTime: s.endTime,
+              room: s.room,
+              type: "slot",
+              status: null,
+            }));
+          }
         }
       }
 
@@ -876,12 +900,12 @@ export function App() {
 
         const previewInfo = isLocalPreview
           ? {
-              tag: "v4.6.0",
-              versionName: "4.6.0",
-              versionCode: 460,
+              tag: "v4.7.0",
+              versionName: "4.7.0",
+              versionCode: 470,
               installedVersionName: "4.3.0",
               installedVersionCode: 430,
-              apkSizeMb: "14.2",
+              apkSizeMb: 14.2,
               apkUrl: "https://github.com/nrai18/AttendX/releases/latest/download/AttendX.apk",
               releaseNotes: "",
               changelogMarkdown:
@@ -894,7 +918,7 @@ export function App() {
           <>
             {nativeUpdater.isAvailable() ? (
               <NativeUpdateSheet
-                isOpen={isSheetOpen}
+                isOpen={isSheetOpen || isForcedUpdate}
                 onClose={dismiss}
                 updateInfo={updateInfo}
                 phase={phase}
@@ -968,6 +992,7 @@ export function App() {
               element={<LoginPage initialForgotPassword={true} />}
             />
             <Route path="/signup" element={<SignupPage />} />
+            <Route path="/register" element={<Navigate to="/signup" replace />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/404" element={<NotFoundPage />} />

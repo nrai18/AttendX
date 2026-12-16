@@ -121,7 +121,8 @@ export const ReportView: React.FC = () => {
 
       const effectiveSemId = activeSemesterId || attState.activeSemesterId;
       if (!effectiveSemId) {
-        // Fix fatal early return: always unset loading so spinner does not spin forever
+        // Fix fatal early return: clear stale cached logs & stop loading spinner
+        setLogs([]);
         setLoading(false);
         return;
       }
@@ -157,14 +158,26 @@ export const ReportView: React.FC = () => {
     let wAttended = 0, wTotal = 0, mAttended = 0, mTotal = 0;
     const wChart = [];
 
+    const toLogLocalIso = (raw?: string) => {
+      if (!raw || typeof raw !== 'string') return '';
+      if (!raw.includes('T')) return raw.slice(0, 10);
+      const dt = new Date(raw);
+      if (isNaN(dt.getTime())) return raw.slice(0, 10);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    };
+    const normStatus = (st: any) => String(st || '').toLowerCase();
+    const isCountable = (st: string) => ['present', 'attended', 'absent', 'missed', 'medical', 'od'].includes(st);
+    const isAttended = (st: string) => ['present', 'attended', 'medical', 'od'].includes(st);
+    const isMissed = (st: string) => st === 'absent' || st === 'missed';
+
     // Week chart
     for (let i = 6; i >= 0; i--) {
       const d = subDays(today, i);
       const dateStr = format(d, 'yyyy-MM-dd');
-      const dayLogs = logs.filter((l: any) => String(l.date || '').startsWith(dateStr));
-      const countable = dayLogs.filter((l: any) => ['present', 'absent', 'medical', 'od'].includes(String(l.status || '').toLowerCase()));
-      const attended = countable.filter((l: any) => ['present', 'medical', 'od'].includes(String(l.status || '').toLowerCase())).length;
-      const missed = countable.filter((l: any) => String(l.status || '').toLowerCase() === 'absent').length;
+      const dayLogs = logs.filter((l: any) => toLogLocalIso(l?.date) === dateStr);
+      const countable = dayLogs.filter((l: any) => isCountable(normStatus(l?.status)));
+      const attended = countable.filter((l: any) => isAttended(normStatus(l?.status))).length;
+      const missed = countable.filter((l: any) => isMissed(normStatus(l?.status))).length;
       const total = countable.length;
       wAttended += attended;
       wTotal += total;
@@ -175,9 +188,9 @@ export const ReportView: React.FC = () => {
     for (let i = 29; i >= 0; i--) {
       const d = subDays(today, i);
       const dateStr = format(d, 'yyyy-MM-dd');
-      const dayLogs = logs.filter((l: any) => l.date.startsWith(dateStr));
-      const countable = dayLogs.filter((l: any) => ['present', 'absent', 'medical', 'od'].includes(l.status));
-      const attended = countable.filter((l: any) => ['present', 'medical', 'od'].includes(l.status)).length;
+      const dayLogs = logs.filter((l: any) => toLogLocalIso(l?.date) === dateStr);
+      const countable = dayLogs.filter((l: any) => isCountable(normStatus(l?.status)));
+      const attended = countable.filter((l: any) => isAttended(normStatus(l?.status))).length;
       const total = countable.length;
       mAttended += attended;
       mTotal += total;
@@ -190,12 +203,26 @@ export const ReportView: React.FC = () => {
     };
   }, [logs]);
 
+  const parseEventLocal = (raw: string) => {
+    const dt = new Date(raw);
+    if (!isNaN(dt.getTime()) && raw.includes('T')) {
+      return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    }
+    return parseISO(raw.slice(0, 10));
+  };
+
   const { upcomingEvents, pastEvents } = useMemo(() => {
     const today = new Date();
     today.setHours(0,0,0,0);
-    const validEvents = (events || []).filter((e: any) => typeof e?.date === 'string' && e.date.trim().length > 0 && !isNaN(parseISO(e.date).getTime()));
-    const up = validEvents.filter((e: any) => isAfter(parseISO(e.date), today) || differenceInCalendarDays(parseISO(e.date), today) === 0).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
-    const past = validEvents.filter((e: any) => isBefore(parseISO(e.date), today) && differenceInCalendarDays(today, parseISO(e.date)) <= 30 && differenceInCalendarDays(parseISO(e.date), today) !== 0).sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const validEvents = (events || []).filter((e: any) => typeof e?.date === 'string' && e.date.trim().length > 0 && !isNaN(parseEventLocal(e.date).getTime()));
+    const up = validEvents.filter((e: any) => {
+      const ed = parseEventLocal(e.date);
+      return isAfter(ed, today) || differenceInCalendarDays(ed, today) === 0;
+    }).sort((a: any, b: any) => parseEventLocal(a.date).getTime() - parseEventLocal(b.date).getTime());
+    const past = validEvents.filter((e: any) => {
+      const ed = parseEventLocal(e.date);
+      return isBefore(ed, today) && differenceInCalendarDays(today, ed) <= 30 && differenceInCalendarDays(ed, today) !== 0;
+    }).sort((a: any, b: any) => parseEventLocal(b.date).getTime() - parseEventLocal(a.date).getTime());
     return { upcomingEvents: up, pastEvents: past };
   }, [events]);
 
@@ -203,13 +230,13 @@ export const ReportView: React.FC = () => {
     return subjects.map((s: any) => {
       const remainingClasses = s.remainingClasses || 0;
       const attended = s.attended || 0;
-      return { name: s.code || s.name.substring(0, 5), attended, remaining: remainingClasses };
+      return { name: s.code || String(s?.name || 'Sub').substring(0, 5), attended, remaining: remainingClasses };
     });
   }, [subjects]);
   const totalExpectedRemaining = expectedClassesData.reduce((acc, curr) => acc + curr.remaining, 0);
 
   const subjectPieData = useMemo(() => {
-    return subjects.map((s: any) => ({ name: s.code || s.name.substring(0, 5), value: s.attended || 0 })).filter(d => d.value > 0);
+    return subjects.map((s: any) => ({ name: s.code || String(s?.name || 'Sub').substring(0, 5), value: s.attended || 0 })).filter(d => d.value > 0);
   }, [subjects]);
 
   const overallPercentage = useMemo(() => {
@@ -364,12 +391,13 @@ export const ReportView: React.FC = () => {
                     <p className="text-sm opacity-50 italic">No upcoming events found.</p>
                   ) : (
                     upcomingEvents.slice(0, 5).map((e: any, index: number) => {
-                      const daysAway = differenceInCalendarDays(parseISO(e.date), new Date());
+                      const evDt = parseEventLocal(e.date);
+                      const daysAway = differenceInCalendarDays(evDt, new Date());
                       return (
                         <motion.div whileHover={{ scale: 1.02 }} key={e.id || `upcoming-${index}`} className="p-4 rounded-[16px] bg-[#74313A]/5 border border-[#74313A]/10 dark:bg-black/20 dark:border-white/5 flex items-center justify-between">
                           <div>
                             <p className="font-semibold">{e.title}</p>
-                            <p className="text-xs font-mono opacity-60">{format(parseISO(e.date), 'MMM d, yyyy')}</p>
+                            <p className="text-xs font-mono opacity-60">{format(evDt, 'MMM d, yyyy')}</p>
                           </div>
                           <div className="text-right">
                             <span className="text-xs font-bold px-3 py-1 bg-[#74313A]/10 text-[#74313A] dark:bg-[#EED3CF]/10 dark:text-[#EED3CF] rounded-full">{daysAway === 0 ? 'Today' : `in ${daysAway} days`}</span>
@@ -389,12 +417,13 @@ export const ReportView: React.FC = () => {
                     <p className="text-sm opacity-50 italic">No past events in the last 30 days.</p>
                   ) : (
                     pastEvents.slice(0, 5).map((e: any, index: number) => {
-                      const daysAgo = differenceInCalendarDays(new Date(), parseISO(e.date));
+                      const evDt = parseEventLocal(e.date);
+                      const daysAgo = differenceInCalendarDays(new Date(), evDt);
                       return (
                         <div key={e.id || `past-${index}`} className="p-4 rounded-[16px] bg-black/5 border border-black/5 dark:bg-white/5 dark:border-white/5 flex items-center justify-between opacity-80">
                           <div>
                             <p className="font-semibold line-through decoration-[#74313A]/30">{e.title}</p>
-                            <p className="text-xs font-mono opacity-60">{format(parseISO(e.date), 'MMM d, yyyy')}</p>
+                            <p className="text-xs font-mono opacity-60">{format(evDt, 'MMM d, yyyy')}</p>
                           </div>
                           <span className="text-[10px] uppercase font-bold tracking-widest text-[#74313A] opacity-70 dark:text-[#EED3CF]">{daysAgo === 0 ? 'Earlier' : `${daysAgo}d ago`}</span>
                         </div>

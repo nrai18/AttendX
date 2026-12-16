@@ -28,7 +28,7 @@ export interface RingerPlugin {
   cancelAllClassReminders(): Promise<{ cancelled: boolean }>;
 }
 
-const RingerMode = registerPlugin<RingerPlugin>('RingerMode');
+export const RingerMode = registerPlugin<RingerPlugin>('RingerMode');
 
 export const UNMUTE_TIMESTAMP_STORAGE_KEY = 'attendx_scheduled_unmute_time';
 
@@ -149,20 +149,27 @@ export const PERMISSION_WARNING_NOTIF_ID = 7002;
 
 export const checkAndReconcileRinger = async (pinnedNotificationId: number = 7001): Promise<boolean> => {
   if (!Capacitor.isNativePlatform()) return false;
-  const unmuteTime = getScheduledUnmuteTime();
+  let unmuteTime = getScheduledUnmuteTime();
+  let nativeState: { active?: boolean; unmuteEpochMs?: number } | null = null;
+  try {
+    nativeState = await RingerMode.isMuteSessionActive();
+  } catch {}
+
+  if (unmuteTime === null && nativeState?.active && typeof nativeState.unmuteEpochMs === 'number' && nativeState.unmuteEpochMs > 0) {
+    unmuteTime = nativeState.unmuteEpochMs;
+    setScheduledUnmuteTime(unmuteTime);
+  }
+
   // Include 1-second defensive window for setTimeout jitter or tick quantization
   if (unmuteTime !== null && (Date.now() >= unmuteTime - 1000)) {
-    try {
-      const nativeState = await RingerMode.isMuteSessionActive();
-      if (!nativeState?.active) {
-        // Native receiver already unmuted (manual button or native alarm); clear JS state without overwriting manual user audio mode
-        setScheduledUnmuteTime(null);
-        try {
-          await LocalNotifications.cancel({ notifications: [{ id: pinnedNotificationId }, { id: 8888 }] });
-        } catch {}
-        return false;
-      }
-    } catch {}
+    if (nativeState && !nativeState.active) {
+      // Native receiver already unmuted (manual button or native alarm); clear JS state without overwriting manual user audio mode
+      setScheduledUnmuteTime(null);
+      try {
+        await LocalNotifications.cancel({ notifications: [{ id: pinnedNotificationId }, { id: 8888 }] });
+      } catch {}
+      return false;
+    }
 
     console.log("Scheduled unmute time elapsed or reached; restoring ringer to normal.");
     const success = await unmutePhone();

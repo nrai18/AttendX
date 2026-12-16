@@ -73,7 +73,10 @@ import {
   Bell,
   Clock,
   Lock,
+  Compass,
 } from "lucide-react";
+import { useTourStore } from "../../stores/tourStore";
+
 import { format, formatDistanceToNow } from "date-fns";
 
 import { useThemeStore } from "../../stores/themeStore";
@@ -85,7 +88,13 @@ import { PeerSyncModal } from "../../components/sync/PeerSyncModal";
 import { downloadBlob } from "../../lib/download";
 import { FeedbackModal } from "../../components/support/FeedbackModal";
 import { ChangelogModal } from "../../components/settings/ChangelogModal";
-import { NotificationService, calculateNextSummaryDates } from "../../services/NotificationService";
+import {
+  NotificationService,
+  calculateNextSummaryDates,
+  getPostExamCutoffIso,
+  getSemesterCommencementIso,
+  getSummaryPauseReason,
+} from "../../services/NotificationService";
 import { OfflineZipService } from "../../services/OfflineZipService";
 import { hapticSelection, hapticLight } from "../../utils/haptics";
 import { useAppLockStore } from "../../stores/appLockStore";
@@ -575,6 +584,10 @@ export const SettingsPage: React.FC = () => {
       .then((res) => {
         if (res?.data && res.data.modeActive === false) {
           clearAdminLocal();
+        } else if (res?.data?.modeActive) {
+          useAdminStore
+            .getState()
+            .syncSessionTimestamps(res.data.issuedAt ?? null, res.data.expiresAt ?? null);
         }
       })
       .catch(() => {});
@@ -817,8 +830,93 @@ export const SettingsPage: React.FC = () => {
     };
   }, [refreshDndPermission, refreshNotifPermission]);
 
-  const { reminderFrequency, setReminderFrequency, frequencyMemory } = useCacheStore();
+  const {
+    reminderFrequency,
+    setReminderFrequency,
+    setPreBreakReminderPreference,
+    frequencyMemory,
+    preBreakReminderFrequency,
+    autoPausedPostExamSemesterId,
+    autoPauseReason,
+    nextSemesterReminderMeta,
+    semester: cachedSemesterSlice,
+    timetable: cachedTimetableSlice,
+    subjects: cachedSubjectsSlice,
+  } = useCacheStore();
+  const attEvents = useAttendanceStore((s) => s.events);
+  const attSubjects = useAttendanceStore((s) => s.subjects);
+  const attTotalClasses = useAttendanceStore((s) => s.totalClasses);
+  const attHasActiveSemester = useAttendanceStore((s) => s.hasActiveSemester);
+  const attActiveSemesterId = useAttendanceStore((s) => s.activeSemesterId);
   const { config: notifConfig, updateConfig } = useNotificationStore();
+
+  const activeSemesterSnapshot = React.useMemo(
+    () => cachedSemesterSlice?.activeSemester || (cachedTimetableSlice as any)?.activeSemester || null,
+    [cachedSemesterSlice?.activeSemester, cachedTimetableSlice],
+  );
+  const activeEventsSnapshot = React.useMemo(
+    () =>
+      Array.isArray(attEvents) && attEvents.length > 0
+        ? attEvents
+        : Array.isArray(cachedSemesterSlice?.events)
+          ? cachedSemesterSlice.events
+          : [],
+    [attEvents, cachedSemesterSlice?.events],
+  );
+  const semesterCommencementIso = React.useMemo(
+    () => getSemesterCommencementIso(activeEventsSnapshot, activeSemesterSnapshot),
+    [activeEventsSnapshot, activeSemesterSnapshot],
+  );
+  const summaryPauseReason = React.useMemo(() => {
+    const semId = activeSemesterSnapshot?.id;
+    const ttMatchesSem = Boolean(
+      cachedTimetableSlice &&
+        Array.isArray(cachedTimetableSlice.slots) &&
+        (!cachedTimetableSlice.activeSemester?.id ||
+          !semId ||
+          cachedTimetableSlice.activeSemester.id === semId),
+    );
+    const subCacheMatches = Boolean(
+      cachedSubjectsSlice &&
+        (!semId || cachedSubjectsSlice.activeSemesterId === semId) &&
+        Array.isArray(cachedSubjectsSlice.stats),
+    );
+    const subStoreReady =
+      attSubjects.length > 0 ||
+      (attHasActiveSemester && (!semId || attActiveSemesterId === semId) && subCacheMatches);
+    const resolvedSubjects =
+      attSubjects.length > 0
+        ? attSubjects
+        : subCacheMatches
+          ? cachedSubjectsSlice.stats
+          : subStoreReady
+            ? []
+            : null;
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    return (
+      getSummaryPauseReason({
+        events: activeEventsSnapshot,
+        activeSemester: activeSemesterSnapshot,
+        slots: ttMatchesSem ? cachedTimetableSlice.slots : null,
+        subjects: resolvedSubjects,
+        totalMarkedClasses: subStoreReady ? attTotalClasses : null,
+        todayIso,
+      }) || (reminderFrequency.type === "Never" ? autoPauseReason || null : null)
+    );
+  }, [
+    activeEventsSnapshot,
+    activeSemesterSnapshot,
+    cachedTimetableSlice,
+    cachedSubjectsSlice,
+    attSubjects,
+    attHasActiveSemester,
+    attActiveSemesterId,
+    attTotalClasses,
+    reminderFrequency.type,
+    autoPauseReason,
+  ]);
 
   const handleSelectClassReminderOffset = async (mins: number) => {
     hapticSelection();
@@ -856,14 +954,14 @@ export const SettingsPage: React.FC = () => {
     NotificationService.autoScheduleFromTimetable();
   };
 
-  const handleSelectReminderFrequency = async (freq: any) => {
+  const handleSelectReminderFrequency = async (freq: FrequencyData) => {
     hapticSelection();
     if (freq.type === 'Never') {
       setReminderFrequency(freq);
       return;
     }
 
-    if (freq.type === 'Weekly' || freq.type === 'Monthly' || freq.type === 'Daily' || freq.type === 'Yearly') {
+    if (freq.type === 'Weekly' || freq.type === 'Monthly' || freq.type === 'Daily' || (freq.type as string) === 'Yearly') {
       let isGranted = hasNotifPermission;
       if (!isGranted) {
         const reqGranted = await NotificationService.requestPermissions();
@@ -888,21 +986,49 @@ export const SettingsPage: React.FC = () => {
       }
     }
 
+    if (summaryPauseReason) {
+      setPreBreakReminderPreference(freq);
+      const reasonSubtitle =
+        summaryPauseReason === "pre_commencement" && semesterCommencementIso
+          ? `Saved ${freq.type} — will auto-start on ${new Date(`${semesterCommencementIso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} once classes begin`
+          : summaryPauseReason === "no_timetable"
+            ? `Saved ${freq.type} — will auto-start once you add your timetable & mark attendance`
+            : summaryPauseReason === "no_attendance"
+              ? `Saved ${freq.type} — will auto-start once you start marking attendance`
+              : `Saved ${freq.type} — will auto-resume for your next semester`;
+      triggerDynamicHUD({
+        type: "sparkle",
+        label: `${freq.type} Summaries Queued`,
+        subtitle: reasonSubtitle,
+        durationMs: 4200,
+      });
+      return;
+    }
+
     setReminderFrequency(freq);
   };
 
   useEffect(() => {
-    // Proactively schedule all notifications on open and whenever frequency, memory, or summary times change
+    NotificationService.syncPostExamAutoPauseState();
     NotificationService.scheduleAllProactiveNotifications();
   }, [
     reminderFrequency,
     frequencyMemory,
+    summaryPauseReason,
     notifConfig.dailySummaryTime,
     notifConfig.summaryTime,
     notifConfig.weeklySummaryTime,
     notifConfig.monthlySummaryTime,
     notifConfig.yearlySummaryTime,
   ]);
+
+  useEffect(() => {
+    NotificationService.syncProactiveNotificationSources(false)
+      .then(() => {
+        NotificationService.syncPostExamAutoPauseState();
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     // If user previously had Yearly selected, normalize to Daily
@@ -938,29 +1064,48 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const postExamCutoffIso = React.useMemo(() => {
+    const cacheState = useCacheStore.getState();
+    const sem =
+      cacheState.semester?.activeSemester ||
+      (cacheState.timetable as any)?.activeSemester;
+    const evs = useAttendanceStore.getState().events || cacheState.semester?.events || [];
+    return getPostExamCutoffIso(evs, sem);
+  }, [reminderFrequency.type, autoPausedPostExamSemesterId]);
+
+  const isPostExamPaused = summaryPauseReason === "post_exam";
+
   const nextSummaryDate = React.useMemo(() => {
-    if (!reminderFrequency || reminderFrequency.type === 'Never') return null;
+    if (!reminderFrequency || reminderFrequency.type === 'Never' || Boolean(summaryPauseReason)) return null;
     try {
       const now = new Date();
+      let candidate: Date | null = null;
 
       if (reminderFrequency.type === 'Weekly') {
         const weeklyDay = reminderFrequency.subValue || frequencyMemory?.Weekly || 'Sun';
         const weeklyDates = calculateNextSummaryDates({ type: 'Weekly', subValue: weeklyDay }, notifConfig.weeklySummaryTime || "18:00", now);
-        return weeklyDates.length > 0 ? weeklyDates[0] : null;
-      }
-
-      if (reminderFrequency.type === 'Monthly') {
+        candidate = weeklyDates.length > 0 ? weeklyDates[0] : null;
+      } else if (reminderFrequency.type === 'Monthly') {
         const monthlyDay = reminderFrequency.subValue || frequencyMemory?.Monthly || '1';
         const monthlyDates = calculateNextSummaryDates({ type: 'Monthly', subValue: monthlyDay }, notifConfig.monthlySummaryTime || "19:00", now);
-        return monthlyDates.length > 0 ? monthlyDates[0] : null;
-      }
-
-      if (reminderFrequency.type === 'Daily') {
+        candidate = monthlyDates.length > 0 ? monthlyDates[0] : null;
+      } else if (reminderFrequency.type === 'Daily') {
         const dailyDates = calculateNextSummaryDates({ type: 'Daily' }, notifConfig.dailySummaryTime || notifConfig.summaryTime || "18:00", now);
-        return dailyDates.length > 0 ? dailyDates[0] : null;
+        candidate = dailyDates.length > 0 ? dailyDates[0] : null;
       }
 
-      return null;
+      if (candidate && postExamCutoffIso) {
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const candIso = `${candidate.getFullYear()}-${pad(candidate.getMonth() + 1)}-${pad(candidate.getDate())}`;
+        if (candIso > postExamCutoffIso) return null;
+      }
+      if (candidate && semesterCommencementIso) {
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const candIso = `${candidate.getFullYear()}-${pad(candidate.getMonth() + 1)}-${pad(candidate.getDate())}`;
+        if (candIso < semesterCommencementIso) return null;
+      }
+
+      return candidate;
     } catch {
       return null;
     }
@@ -971,6 +1116,9 @@ export const SettingsPage: React.FC = () => {
     notifConfig.summaryTime,
     notifConfig.weeklySummaryTime,
     notifConfig.monthlySummaryTime,
+    summaryPauseReason,
+    postExamCutoffIso,
+    semesterCommencementIso,
   ]);
 
   // Reset Section Toggle
@@ -1213,6 +1361,7 @@ export const SettingsPage: React.FC = () => {
         gender: data.gender === 'unspecified' ? null : data.gender,
         birthday: data.birthday ? `${data.birthday}T00:00:00.000Z` : null,
         avatarUrl: data.avatarUrl,
+        autoTerminateMonths: data.autoTerminateMonths ?? null,
       };
       
       if (isPasswordUpdate) {
@@ -1231,6 +1380,7 @@ export const SettingsPage: React.FC = () => {
           gender: payload.gender,
           birthday: payload.birthday,
           avatarUrl: payload.avatarUrl,
+          autoTerminateMonths: payload.autoTerminateMonths,
           hasPassword: user?.hasPassword || isPasswordUpdate,
         });
       }
@@ -2379,6 +2529,7 @@ export const SettingsPage: React.FC = () => {
             gender: user?.gender || "unspecified",
             birthday: user?.birthday ? user.birthday.split("T")[0] : "",
             avatarUrl: user?.avatarUrl || "",
+            autoTerminateMonths: user?.autoTerminateMonths ?? null,
             hasPassword: user?.hasPassword,
           }}
           onSave={handleEditProfileSubmit}
@@ -2538,6 +2689,49 @@ export const SettingsPage: React.FC = () => {
                 Select how often you want to receive academic updates.
               </p>
             </div>
+            {summaryPauseReason && reminderFrequency.type === "Never" && (
+              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs">
+                <Bell className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5 text-slate-700 dark:text-slate-300">
+                  <div className="font-bold text-amber-700 dark:text-amber-300">
+                    {summaryPauseReason === "post_exam"
+                      ? "Paused After Exams"
+                      : summaryPauseReason === "pre_commencement"
+                        ? "Paused Until Classes Begin"
+                        : summaryPauseReason === "no_timetable"
+                          ? "Paused Until Timetable Is Set"
+                          : "Paused Until Attendance Starts"}
+                  </div>
+                  <div className="text-[11px] leading-snug">
+                    {isPostExamPaused ? (
+                      <>
+                        Your <strong>{preBreakReminderFrequency?.type || "Daily"}</strong> summaries are paused for break and will auto-resume when{" "}
+                        <strong>{nextSemesterReminderMeta?.nextSemesterName || "Next Semester"}</strong> classes start.
+                        {nextSemesterReminderMeta?.commencementDate
+                          ? ` Next semester reminder set for ${new Date(`${nextSemesterReminderMeta.commencementDate}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}.`
+                          : ""}
+                      </>
+                    ) : summaryPauseReason === "pre_commencement" ? (
+                      <>
+                        Your <strong>{preBreakReminderFrequency?.type || "Daily"}</strong> summaries are saved and will auto-resume
+                        {semesterCommencementIso
+                          ? ` on ${new Date(`${semesterCommencementIso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`
+                          : " when classes begin"}{" "}
+                        once your timetable and attendance start.
+                      </>
+                    ) : summaryPauseReason === "no_timetable" ? (
+                      <>
+                        Your <strong>{preBreakReminderFrequency?.type || "Daily"}</strong> summaries stay off until you add your timetable and mark attendance.
+                      </>
+                    ) : (
+                      <>
+                        Your <strong>{preBreakReminderFrequency?.type || "Daily"}</strong> summaries stay off until you start marking attendance.
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="w-full flex items-center justify-center bg-transparent transition-colors duration-500">
               <FrequencySelector
                 value={reminderFrequency}
@@ -3221,6 +3415,31 @@ export const SettingsPage: React.FC = () => {
               <span className="text-sm font-bold text-foreground">
                 Share App
               </span>
+            </button>
+
+            {/* App Tour */}
+            <button
+              type="button"
+              onClick={() => {
+                recordScroll();
+                useTourStore.getState().openEntrySheet("manual");
+              }}
+              className="w-full text-left p-4 hover:bg-muted/50 transition-colors flex items-center justify-between cursor-pointer group"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Compass className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-foreground group-hover:text-primary transition-colors">
+                    Interactive App Tour
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Replay the guided feature walkthrough anytime
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>
 
             {/* Contact us */}

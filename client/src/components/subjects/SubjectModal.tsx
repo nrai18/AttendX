@@ -47,7 +47,7 @@ export const SubjectModal: React.FC<SubjectModalProps> = ({ isOpen, onClose, onS
         setCode(subject.code || "");
         setFaculty(subject.faculty || "");
         setColorHex(subject.colorHex || COLORS[0]);
-        setTargetAttendance(subject.targetAttendance || "");
+        setTargetAttendance(subject.targetAttendance ?? "");
       } else {
         setName("");
         setCode("");
@@ -123,7 +123,16 @@ export const SubjectModal: React.FC<SubjectModalProps> = ({ isOpen, onClose, onS
         const updatedStats = subject?.id
           ? statsList.map((s: any) =>
               s.id === savedSubject.id
-                ? { ...s, name: savedSubject.name, code: savedSubject.code, colorHex: savedSubject.colorHex, target: savedSubject.targetAttendance ?? s.target }
+                ? {
+                    ...s,
+                    name: savedSubject.name,
+                    code: savedSubject.code,
+                    colorHex: savedSubject.colorHex,
+                    target:
+                      savedSubject.targetAttendance !== undefined && savedSubject.targetAttendance !== null
+                        ? savedSubject.targetAttendance
+                        : (useAuthStore.getState().user?.targetAttendance ?? 75),
+                  }
                 : s
             )
           : [...statsList, { ...savedSubject, target: savedSubject.targetAttendance ?? useAuthStore.getState().user?.targetAttendance ?? 75 }];

@@ -47,6 +47,7 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
     isEnabled,
     isFingerprintEnabled,
     autoLockTimeoutMs,
+    lockoutUntil,
     enablePasscode,
     disablePasscode,
     verifyPin,
@@ -68,6 +69,21 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
   });
   const [vaultTilt, setVaultTilt] = useState({ x: 0, y: 0 });
   const [fingerScanMsg, setFingerScanMsg] = useState("Tap optical sensor to test fingerprint");
+  const [lockoutRemainingSec, setLockoutRemainingSec] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen || !lockoutUntil || lockoutUntil <= Date.now()) {
+      setLockoutRemainingSec(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const remaining = Math.ceil((lockoutUntil - Date.now()) / 1000);
+      setLockoutRemainingSec(remaining > 0 ? remaining : 0);
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 500);
+    return () => clearInterval(timer);
+  }, [isOpen, lockoutUntil]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -89,7 +105,14 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
 
   const handleDigit = useCallback(
     (digit: string) => {
+      const isVerifyStep = step === "verify_for_change" || step === "verify_for_disable";
       if (isSuccess || pinInput.length >= 4) return;
+      if (isVerifyStep && lockoutUntil && Date.now() < lockoutUntil) {
+        const secs = Math.max(1, Math.ceil((lockoutUntil - Date.now()) / 1000));
+        setIsError(true);
+        setFeedback(`Too many attempts — retry in ${secs}s`);
+        return;
+      }
       const next = pinInput + digit;
       setPinInput(next);
       setIsError(false);
@@ -142,6 +165,13 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
             hapticError();
             SoundFX.playPasscodeErrorSound();
             setIsError(true);
+            const updatedLockout = useAppLockStore.getState().lockoutUntil;
+            if (updatedLockout && updatedLockout > Date.now()) {
+              const secs = Math.max(1, Math.ceil((updatedLockout - Date.now()) / 1000));
+              setFeedback(`Too many attempts — locked for ${secs}s`);
+              setTimeout(() => setPinInput(""), 450);
+              return;
+            }
             setFeedback("Incorrect current passcode");
             setTimeout(() => resetPinEntry("Enter current 4-digit passcode"), 450);
             return;
@@ -391,14 +421,19 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
               </h2>
               <p
                 className={`text-xs font-mono font-bold mt-1 h-4 ${
-                  isError
+                  isError ||
+                  (lockoutRemainingSec > 0 &&
+                    (step === "verify_for_change" || step === "verify_for_disable"))
                     ? "text-rose-500"
                     : isSuccess
                       ? "text-emerald-500"
                       : "text-slate-500 dark:text-slate-400"
                 }`}
               >
-                {feedback}
+                {lockoutRemainingSec > 0 &&
+                (step === "verify_for_change" || step === "verify_for_disable")
+                  ? `Locked out — try again in ${lockoutRemainingSec}s`
+                  : feedback}
               </p>
             </div>
 
@@ -411,7 +446,11 @@ export const PasscodeSetupModal: React.FC<Props> = ({ isOpen, onClose }) => {
             <PasscodeKeypad
               onDigit={handleDigit}
               onBackspace={handleBackspace}
-              disabled={isSuccess}
+              disabled={
+                isSuccess ||
+                (lockoutRemainingSec > 0 &&
+                  (step === "verify_for_change" || step === "verify_for_disable"))
+              }
             />
           </div>
         )}

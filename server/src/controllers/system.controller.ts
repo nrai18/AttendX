@@ -6,8 +6,8 @@ import {
   computeMinSupportedVersion,
 } from "../utils/versionPolicy";
 
-const LATEST_VERSION = "4.6.0";
-const CHANGELOG_VERSIONS = ["4.6.0", "4.5.1", "4.5.0", "4.4.2", "4.4.1", "4.4.0"];
+const LATEST_VERSION = "4.7.0";
+const CHANGELOG_VERSIONS = ["4.7.0", "4.6.0", "4.5.1", "4.5.0", "4.4.2", "4.4.1", "4.4.0"];
 
 export class SystemController {
   static getVersionPolicySummary() {
@@ -42,8 +42,36 @@ export class SystemController {
       latestVersion: policy.latestVersion,
       minSupportedVersion: policy.minSupportedVersion,
       maxAllowedLag: policy.maxAllowedLag,
-      title: "Interactive Guided Tour, Dimensional Rift Popups & Sync Polish",
+      title: "Stability, Security & General Bug Fix Release",
       changelog: [
+        {
+          "version": "4.7.0",
+          "date": "Dec 16, 2026",
+          "title": "Stability, Security & General Bug Fix Release",
+          "sections": [
+            {
+              "title": "General Improvements & Bug Fixes",
+              "items": [
+                {
+                  "icon": "📄",
+                  "text": "Timetable & Calendar OCR Fixes: Added optional College Guidelines & Format Hints (plus preset chips and holiday toggle) so imports adapt cleanly to changing college templates, while preserving extracted subject titles, Sem 5+ sections, AbortSignal cancellation, Light Mode contrast, and transactional wizard saves."
+                },
+                {
+                  "icon": "🔔",
+                  "text": "FCM & Notification Reliability: Prevented transient push failures from unlinking valid FCM tokens, added 12-hour background token verification, clamped 4KB push payloads cleanly, and fixed cold-start app update & deleted-classroom notification routing."
+                },
+                {
+                  "icon": "🔄",
+                  "text": "Peer Sync, Updater & Subject Merge Fixes: Added server-backed Peer Sync code cancellation and atomic single-use claims, respected cached-APK snooze timers, hardened Android download cleanup/path validation, and wrapped multi-subject merges in atomic P2002/P2003-safe transactions."
+                },
+                {
+                  "icon": "🛡️",
+                  "text": "Security & Session Hardening: Tightened CORS allowlists, synced session and admin revocations in Redis, enforced password-change session logouts, bounded ZIP backup extraction, surfaced live 30-second passcode lockout countdowns, and hardened /api/health monitoring endpoints."
+                }
+              ]
+            }
+          ]
+        },
         {
           "version": "4.6.0",
           "date": "Dec 5, 2026",

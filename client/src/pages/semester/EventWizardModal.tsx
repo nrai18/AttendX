@@ -86,18 +86,6 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
     }
   }, [selectedGroupIndex, eventsPayload]);
 
-  // Anti-scroll lock
-  React.useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
-
   if (!isOpen || !eventsPayload || eventsPayload.length === 0) return null;
 
   const currentGroup = eventsPayload[selectedGroupIndex];
@@ -151,14 +139,14 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
     if (type === "FEST" && evt.title) {
       const hash = evt.title.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0);
       const colors = [
-        "bg-fuchsia-500/20 text-fuchsia-400 border-fuchsia-500/30",
-        "bg-pink-500/20 text-pink-400 border-pink-500/30",
-        "bg-indigo-500/20 text-indigo-400 border-indigo-500/30",
-        "bg-cyan-500/20 text-cyan-400 border-cyan-500/30",
-        "bg-teal-500/20 text-teal-400 border-teal-500/30",
-        "bg-violet-500/20 text-violet-400 border-violet-500/30",
-        "bg-fuchsia-600/20 text-fuchsia-500 border-fuchsia-600/30",
-        "bg-purple-600/20 text-purple-400 border-purple-500/30"
+        "bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-400 border-fuchsia-500/30",
+        "bg-pink-500/15 text-pink-700 dark:text-pink-400 border-pink-500/30",
+        "bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/30",
+        "bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-500/30",
+        "bg-teal-500/15 text-teal-700 dark:text-teal-400 border-teal-500/30",
+        "bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/30",
+        "bg-fuchsia-600/15 text-fuchsia-700 dark:text-fuchsia-500 border-fuchsia-600/30",
+        "bg-purple-600/15 text-purple-700 dark:text-purple-400 border-purple-500/30"
       ];
       return colors[hash % colors.length];
     }
@@ -166,23 +154,25 @@ export const EventWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onSav
     // Attempt to guess midsem vs endsem from title like the backend does
     const titleLower = (evt.title || "").toLowerCase();
     if (type === "EXAM") {
-      if (titleLower.includes("mid")) return "bg-orange-500/20 text-orange-400 border-orange-500/30";
-      if (titleLower.includes("end") || titleLower.includes("theory")) return "bg-rose-500/20 text-rose-400 border-rose-500/30";
-      if (titleLower.includes("cycle") || titleLower.includes("ct")) return "bg-amber-500/20 text-amber-400 border-amber-500/30";
-      return "bg-red-500/20 text-red-400 border-red-500/30";
+      if (titleLower.includes("mid")) return "bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/30";
+      if (titleLower.includes("end") || titleLower.includes("theory")) return "bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30";
+      if (titleLower.includes("cycle") || titleLower.includes("ct")) return "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30";
+      return "bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/30";
     }
 
     switch(type) {
-      case "LAB_EXAM": return "bg-yellow-500/20 text-yellow-400 border-yellow-500/30";
-      case "HOLIDAY": return "bg-emerald-500/20 text-emerald-400 border-emerald-500/30";
-      case "VACATION": return "bg-lime-500/20 text-lime-400 border-lime-500/30";
-      case "COMMENCEMENT": return "bg-sky-500/20 text-sky-400 border-sky-500/30";
-      default: return "bg-blue-500/20 text-blue-400 border-blue-500/30";
+      case "LAB_EXAM": return "bg-yellow-500/15 text-yellow-700 dark:text-yellow-400 border-yellow-500/30";
+      case "HOLIDAY": return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30";
+      case "VACATION": return "bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-500/30";
+      case "COMMENCEMENT": return "bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/30";
+      default: return "bg-blue-500/15 text-blue-700 dark:text-blue-400 border-blue-500/30";
     }
   };
 
   const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString("en-US", { day: "numeric", month: "short" });
+    const d = new Date(dateStr);
+    if (!dateStr || isNaN(d.getTime())) return String(dateStr || "TBA");
+    return d.toLocaleDateString("en-US", { day: "numeric", month: "short" });
   };
 
   if (!isOpen || !eventsPayload || typeof document === "undefined") return null;

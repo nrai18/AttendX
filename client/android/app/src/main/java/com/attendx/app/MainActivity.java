@@ -65,8 +65,10 @@ public class MainActivity extends BridgeActivity {
                     String cid = extras.getString("classroomId");
                     if (cid == null || cid.isEmpty()) cid = extras.getString("classroom_id");
                     resolvedRoute = (cid != null && !cid.isEmpty()) ? ("/classrooms/" + cid) : "/classrooms";
-                } else if ("classroom_deleted".equals(t) || "classroom_disbanded".equals(t)) {
+                } else if ("classroom_deleted".equals(t) || "classroom_disbanded".equals(t) || "classroom_removed".equals(t)) {
                     resolvedRoute = "/classrooms";
+                } else if ("app_update".equals(t) || "native_update".equals(t) || "ota_update".equals(t) || "update".equals(t)) {
+                    resolvedRoute = "/settings";
                 } else if ("assignment_reminder".equals(t) || "assignment".equals(t)) {
                     resolvedRoute = "/assignments";
                 } else if ("semester_transition".equals(t)) {

@@ -37,21 +37,29 @@ export class EventController {
     if (!semesterId) {
       return res.status(400).json({ error: "Missing semesterId" });
     }
+    const ownsSemester = await prisma.semester.findFirst({
+      where: { id: String(semesterId), userId: req.user!.userId },
+      select: { id: true, startDate: true },
+    });
+    if (!ownsSemester) {
+      return res.status(403).json({ error: "Forbidden: Unauthorized semester access" });
+    }
     const detected = detectValidatedDocument(req.file.buffer);
     if (!detected) {
       return res.status(400).json({ error: "Unsupported or corrupted file. Only valid PDF, PNG, JPEG, or WEBP files are allowed." });
     }
     try {
-      // Use the fast Gemini-powered RAG service instead of the slow Python ML server
+      const customGuidelines = typeof req.body?.customGuidelines === "string" ? req.body.customGuidelines : undefined;
+      const includeHolidays = req.body?.includeHolidays === "true" || req.body?.includeHolidays === true;
+      // Use Gemini-powered RAG service
       const events = await CalendarRagService.extractEventsFromDocument(
         req.file.buffer,
-        detected.mimeType
+        detected.mimeType,
+        { customGuidelines, includeHolidays },
       );
       
       if (Array.isArray(events)) {
-        const { prisma } = require("../lib/prisma");
-        const semester = await prisma.semester.findUnique({ where: { id: semesterId } });
-        const semYear = semester ? new Date(semester.startDate).getFullYear() : new Date().getFullYear();
+        const semYear = new Date(ownsSemester.startDate).getFullYear();
         const holidayData = await AcademicTemplateService.getHolidayList(semYear);
         const allHolidays = [...holidayData.fixedHolidays, ...holidayData.restrictedHolidays];
 
@@ -76,9 +84,9 @@ export class EventController {
         status: "needs_setup",
         rawEvents: events
       });
-    } catch (error) {
+    } catch (error: any) {
       console.error("OCR import failed:", error);
-      res.status(500).json({ error: "Failed to process calendar file" });
+      res.status(500).json({ error: error?.message || "Failed to process calendar file" });
     }
   }
 

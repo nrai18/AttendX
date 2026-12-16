@@ -116,6 +116,7 @@ export class AcademicTemplateService {
   static inferSemesterMeta(options: {
     semesterNumber?: number;
     semesterName?: string;
+    semesterType?: "even" | "odd";
     year?: number;
     startDate?: Date | string;
     endDate?: Date | string;
@@ -142,6 +143,10 @@ export class AcademicTemplateService {
 
     if (semesterNumber && !isNaN(semesterNumber)) {
       semesterType = semesterNumber % 2 === 0 ? "even" : "odd";
+    }
+
+    if (options.semesterType === "even" || options.semesterType === "odd") {
+      semesterType = options.semesterType;
     }
 
     if (!year) year = new Date().getFullYear();

@@ -74,95 +74,101 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
   };
 
   const getFullSubjectName = (sub: Subject) => `${sub.name} ${sub.code ? `(${sub.code})` : ""}`.trim();
+  const isExplicitWizardReconcile = Boolean(
+    (newSubjectIds && newSubjectIds.length > 0) ||
+      (existingSubjectIds && existingSubjectIds.length > 0),
+  );
 
-  // Filter the subjects using newSubjectIds or codes in parentheses, with fallback to all subjects
+  // Filter the subjects using newSubjectIds when provided from OCR wizard; allow all subjects in manual Merge Duplicates mode
   const targetSubjects = useMemo(() => {
     if (newSubjectIds && newSubjectIds.length > 0) {
-      const filtered = subjects.filter(s => newSubjectIds.includes(s.id));
+      const filtered = subjects.filter((s) => newSubjectIds.includes(s.id));
       if (filtered.length > 0) return filtered;
     }
-    const withCode = subjects.filter(s => /\([A-Z0-9_]+\)/.test(getFullSubjectName(s)));
-    if (withCode.length > 0) return withCode;
-    // Fallback: If no subjects have codes in parentheses, all subjects are eligible targets
     return subjects;
   }, [subjects, newSubjectIds]);
 
   const duplicateOptions = useMemo(() => {
     if (existingSubjectIds && existingSubjectIds.length > 0) {
-      const filtered = subjects.filter(s => existingSubjectIds.includes(s.id));
+      const filtered = subjects.filter((s) => existingSubjectIds.includes(s.id));
       if (filtered.length > 0) return filtered;
     }
-    const withoutCode = subjects.filter(s => !/\([A-Z0-9_]+\)/.test(getFullSubjectName(s)));
-    if (withoutCode.length > 0) return withoutCode;
+    if (isExplicitWizardReconcile) {
+      const targetIdSet = new Set(targetSubjects.map((t) => t.id));
+      const nonTargets = subjects.filter((s) => !targetIdSet.has(s.id));
+      if (nonTargets.length > 0) return nonTargets;
+    }
     return subjects;
-  }, [subjects, existingSubjectIds]);
+  }, [subjects, existingSubjectIds, isExplicitWizardReconcile, targetSubjects]);
 
   const autoMap = (loadedSubjects: Subject[]) => {
-    const getFullName = (sub: Subject) => `${sub.name} ${sub.code ? `(${sub.code})` : ""}`.trim();
     let targets = newSubjectIds && newSubjectIds.length > 0
-      ? loadedSubjects.filter(s => newSubjectIds.includes(s.id))
-      : loadedSubjects.filter(s => /\([A-Z0-9_]+\)/.test(getFullName(s)));
+      ? loadedSubjects.filter((s) => newSubjectIds.includes(s.id))
+      : loadedSubjects;
     if (targets.length === 0) targets = loadedSubjects;
 
+    const targetIdSet = new Set(targets.map((t) => t.id));
     let duplicates = existingSubjectIds && existingSubjectIds.length > 0
-      ? loadedSubjects.filter(s => existingSubjectIds.includes(s.id))
-      : loadedSubjects.filter(s => !/\([A-Z0-9_]+\)/.test(getFullName(s)));
+      ? loadedSubjects.filter((s) => existingSubjectIds.includes(s.id))
+      : loadedSubjects.filter((s) => !targetIdSet.has(s.id));
     if (duplicates.length === 0) duplicates = loadedSubjects;
-    
-    const initialMappings: Record<string, string | null> = {};
 
-    targets.forEach(targetSub => {
+    const getAcronym = (name: string) =>
+      name
+        .split(/\s+/)
+        .filter((w) => !["and", "of", "the", "for", "in", "a"].includes(w))
+        .map((w) => w[0])
+        .join("");
+
+    const candidates: Array<{ targetId: string; dupId: string; score: number }> = [];
+    for (const targetSub of targets) {
       const targetName = targetSub.name.toLowerCase();
       const targetCode = (targetSub.code || "").toLowerCase();
-      
-      let bestMatch: string | null = null;
-      let highestScore = 0;
+      const targetAcronym = getAcronym(targetName);
 
-      duplicates
-        .filter((dupSub) => dupSub.id !== targetSub.id)
-        .forEach((dupSub) => {
+      for (const dupSub of duplicates) {
+        if (dupSub.id === targetSub.id) continue;
         const sourceName = dupSub.name.toLowerCase();
         const sourceCode = (dupSub.code || "").toLowerCase();
-
-        if (targetCode && targetCode === sourceCode) {
-          bestMatch = dupSub.id;
-          highestScore = 100;
-          return;
-        }
-
-        if (targetName === sourceName) {
-          bestMatch = dupSub.id;
-          highestScore = 90;
-          return;
-        }
-
-        const getAcronym = (name: string) => name.split(/\s+/).filter(w => !["and", "of", "the", "for", "in", "a"].includes(w)).map(w => w[0]).join("");
-        const acronym = getAcronym(targetName);
-        if (acronym.length > 1 && (acronym === sourceName || acronym === sourceCode)) {
-          if (highestScore < 80) {
-            bestMatch = dupSub.id;
-            highestScore = 80;
-          }
-        }
-        
         const sourceAcronym = getAcronym(sourceName);
-        if (sourceAcronym.length > 1 && (sourceAcronym === targetCode || sourceAcronym === targetName)) {
-          if (highestScore < 80) {
-            bestMatch = dupSub.id;
-            highestScore = 80;
-          }
+
+        let score = 0;
+        if (targetCode && targetCode === sourceCode) {
+          score = 100;
+        } else if (targetName === sourceName) {
+          score = 90;
+        } else if (
+          (targetAcronym.length > 1 && (targetAcronym === sourceName || targetAcronym === sourceCode)) ||
+          (sourceAcronym.length > 1 && (sourceAcronym === targetCode || sourceAcronym === targetName))
+        ) {
+          score = 80;
+        } else if (targetName.includes(sourceName) || sourceName.includes(targetName)) {
+          score = 50;
         }
 
-        if (targetName.includes(sourceName) || sourceName.includes(targetName)) {
-           if (highestScore < 50) {
-             bestMatch = dupSub.id;
-             highestScore = 50;
-           }
+        if (score > 0) {
+          candidates.push({ targetId: targetSub.id, dupId: dupSub.id, score });
         }
-      });
+      }
+    }
 
-      initialMappings[targetSub.id] = bestMatch;
-    });
+    candidates.sort((a, b) => b.score - a.score);
+    const initialMappings: Record<string, string | null> = {};
+    const assignedTargets = new Set<string>();
+    const assignedDups = new Set<string>();
+
+    for (const c of candidates) {
+      if (assignedTargets.has(c.targetId) || assignedDups.has(c.dupId)) continue;
+      // Avoid mapping a subject as both a source and a target
+      if (assignedDups.has(c.targetId) || assignedTargets.has(c.dupId)) continue;
+      initialMappings[c.targetId] = c.dupId;
+      assignedTargets.add(c.targetId);
+      assignedDups.add(c.dupId);
+    }
+
+    for (const t of targets) {
+      if (!(t.id in initialMappings)) initialMappings[t.id] = null;
+    }
 
     setMappings(initialMappings);
   };
@@ -194,7 +200,11 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
     setIsSubmitting(true);
     try {
       if (mergesToApply.length > 0) {
-        await api.post("/subjects/merge", { merges: mergesToApply });
+        const mergeRes = await api.post("/subjects/merge", { merges: mergesToApply });
+        if (mergeRes.data?._queued) {
+          toast.error("Internet connection required to merge subjects.");
+          return;
+        }
         const cache = useCacheStore.getState();
         const mergedSourceSet = new Set(sourceIds);
         if (cache.subjects) {
@@ -208,6 +218,8 @@ export const SubjectReconciliationModal: React.FC<ReconciliationProps> = ({
         cache.setCache("all_logs", null);
         cache.setCache("calendar", {});
         cache.setCache("timetable", null);
+        cache.setCache("archived_timetables", null);
+        cache.setCache("subjects_overview", null);
         useAttendanceStore.getState().invalidateInFlightStats();
         await useAttendanceStore.getState().fetchStats(true);
         window.dispatchEvent(new Event("attendance-updated"));

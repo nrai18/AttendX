@@ -91,7 +91,14 @@ public class WidgetActionReceiver extends BroadcastReceiver {
             // Check cached calendar events / semester end date / Last Teaching Day
             boolean isHoliday = false;
             String holidayTitle = "";
+            String holidayEmoji = "🌴";
+            String holidaySubtitle = "Campus Closed • No impact on attendance";
+            String nextBadge = "📍 HOLIDAY";
+            String nextChip = "🌴 NO CLASS";
+            String nextSubText = "Campus Closed";
+            String nextRunwayText = "Safe";
             String lastTeachingDay = null;
+            String lastExamEndIso = null;
             String eventsJsonStr = prefs.getString("events_json", "[]");
             JSONArray eventsArr = new JSONArray(eventsJsonStr);
             for (int i = 0; i < eventsArr.length(); i++) {
@@ -111,18 +118,37 @@ public class WidgetActionReceiver extends BroadcastReceiver {
                         lastTeachingDay = ltd;
                     }
                 }
+                if (!lowerTitle.contains("supplementary") && !lowerTitle.contains("midsem") && !lowerTitle.contains("mid sem") && !lowerTitle.matches(".*\\bct\\b.*")) {
+                    boolean isFinalExam = "endsem".equals(typeLower) || "lab_exam".equals(typeLower) || lowerTitle.contains("end semester") || lowerTitle.contains("endsem");
+                    if (isFinalExam) {
+                        String exEnd = endIso.isEmpty() ? startIso : endIso;
+                        if (!exEnd.isEmpty() && (lastExamEndIso == null || exEnd.compareTo(lastExamEndIso) > 0)) {
+                            lastExamEndIso = exEnd;
+                        }
+                    }
+                }
 
                 if (!startIso.isEmpty() && todayIso.compareTo(startIso) >= 0 && todayIso.compareTo(endIso) <= 0) {
                     boolean isRestricted = "restricted".equals(typeLower) || "restricted_holiday".equals(typeLower) || lowerTitle.contains("restricted");
+                    boolean isExamEv = "exam".equals(typeLower) || "midsem".equals(typeLower) || "endsem".equals(typeLower) || "lab_exam".equals(typeLower) ||
+                        lowerTitle.contains("exam") || lowerTitle.contains("midsem") || lowerTitle.contains("endsem");
                     boolean cancels = !isRestricted && (
-                        "holiday".equals(typeLower) || "exam".equals(typeLower) ||
+                        isExamEv ||
+                        "holiday".equals(typeLower) || "vacation".equals(typeLower) ||
                         lowerTitle.contains("holiday") || lowerTitle.contains("vacation") ||
-                        lowerTitle.contains("break") || lowerTitle.contains("exam") ||
-                        lowerTitle.contains("midsem") || lowerTitle.contains("endsem")
+                        lowerTitle.contains("break")
                     );
                     if (cancels) {
                         isHoliday = true;
                         holidayTitle = title.isEmpty() ? "Holiday / Institute Closed" : title;
+                        if (isExamEv && !lowerTitle.contains("break") && !lowerTitle.contains("vacation")) {
+                            holidayEmoji = "📝";
+                            holidaySubtitle = "Regular classes off • All the best!";
+                            nextBadge = "📍 EXAMS";
+                            nextChip = "📝 EXAM DAY";
+                            nextSubText = "Classes concluded";
+                            nextRunwayText = "Best of luck!";
+                        }
                         break;
                     }
                 }
@@ -130,7 +156,14 @@ public class WidgetActionReceiver extends BroadcastReceiver {
 
             if (!isHoliday && lastTeachingDay != null && todayIso.compareTo(lastTeachingDay) > 0) {
                 isHoliday = true;
-                holidayTitle = "Classes Concluded (Past Last Teaching Day)";
+                boolean postExam = lastExamEndIso != null && todayIso.compareTo(lastExamEndIso) > 0;
+                holidayTitle = postExam ? "Classes & Exams Concluded" : "Classes Concluded (Past Last Teaching Day)";
+                holidayEmoji = postExam ? "🎉" : "📚";
+                holidaySubtitle = postExam ? "Tap to view Semester Replay or start next term" : "Regular classes ended • Check exam schedule";
+                nextBadge = postExam ? "📍 EXAMS DONE" : "📍 TEACHING ENDED";
+                nextChip = holidayEmoji + " DONE";
+                nextSubText = holidaySubtitle;
+                nextRunwayText = "Wrap Ready";
             }
             if (!isHoliday) {
                 String semEndRaw = prefs.getString("semester_end_date", "");
@@ -138,6 +171,12 @@ public class WidgetActionReceiver extends BroadcastReceiver {
                 if (!semEndIso.isEmpty() && todayIso.compareTo(semEndIso) > 0) {
                     isHoliday = true;
                     holidayTitle = "Semester Concluded";
+                    holidayEmoji = "🎓";
+                    holidaySubtitle = "Tap to view Semester Replay or start next term";
+                    nextBadge = "📍 SEMESTER DONE";
+                    nextChip = "🎓 DONE";
+                    nextSubText = holidaySubtitle;
+                    nextRunwayText = "Wrap Ready";
                 }
             }
 
@@ -175,8 +214,18 @@ public class WidgetActionReceiver extends BroadcastReceiver {
                     item.put("subjectId", subId);
 
                     String subName = "";
-                    if (s.has("subject") && !s.isNull("subject")) {
-                        subName = s.optJSONObject("subject").optString("name", "");
+                    JSONObject subjObj = s.optJSONObject("subject");
+                    if (subjObj != null) {
+                        subName = subjObj.optString("name", "");
+                    }
+                    if (subName.isEmpty() && !subId.isEmpty()) {
+                        for (int k = 0; k < subjectsArr.length(); k++) {
+                            JSONObject subCandidate = subjectsArr.optJSONObject(k);
+                            if (subCandidate != null && (subId.equals(subCandidate.optString("id")) || subId.equals(subCandidate.optString("subjectId")))) {
+                                subName = subCandidate.optString("name", "");
+                                if (!subName.isEmpty()) break;
+                            }
+                        }
                     }
                     if (subName.isEmpty()) {
                         subName = s.optString("subjectName", "Scheduled Class");
@@ -204,20 +253,22 @@ public class WidgetActionReceiver extends BroadcastReceiver {
             editor.putString("today_classes_json", newTodayClasses.toString());
             editor.putBoolean("today_is_holiday", isHoliday);
             editor.putString("today_holiday_title", holidayTitle);
+            editor.putString("today_holiday_emoji", holidayEmoji);
+            editor.putString("today_holiday_subtitle", holidaySubtitle);
             editor.putInt("widget_page_offset", 0);
             editor.putInt("selected_class_index", 0);
 
             if (isHoliday) {
-                editor.putString("status_chip", "🌴 HOLIDAY");
-                editor.putString("room", "Campus Closed");
+                editor.putString("status_chip", holidayEmoji + " OFF");
+                editor.putString("room", nextSubText);
                 editor.putString("subject_name", holidayTitle);
-                editor.putString("class_time", "No classes today");
-                editor.putString("bunk_runway", "Safe");
-                editor.putString("next_countdown", "🌴 NO CLASS");
-                editor.putString("next_room", "📍 HOLIDAY");
+                editor.putString("class_time", nextSubText);
+                editor.putString("bunk_runway", nextRunwayText);
+                editor.putString("next_countdown", nextChip);
+                editor.putString("next_room", nextBadge);
                 editor.putString("next_subject", holidayTitle);
-                editor.putString("next_time", "Campus Closed");
-                editor.putString("next_runway", "Safe");
+                editor.putString("next_time", nextSubText);
+                editor.putString("next_runway", nextRunwayText);
             } else if (newTodayClasses.length() == 0) {
                 editor.putString("status_chip", "☕ FREE");
                 editor.putString("room", "No Classes");
@@ -282,7 +333,8 @@ public class WidgetActionReceiver extends BroadcastReceiver {
 
             JSONObject targetClass = classes.getJSONObject(targetIdx);
             String currentStatus = TodayWidgetProvider.optNullableString(targetClass, "status");
-            String targetSubjectId = targetClass.optString("subjectId", subjectId);
+            String parsedSubjectId = TodayWidgetProvider.optNullableString(targetClass, "subjectId");
+            String targetSubjectId = parsedSubjectId != null ? parsedSubjectId : (subjectId != null ? subjectId : "");
 
             // Differentiate regular slots, overrides/extra classes, and manual rows (null-safe)
             String itemType = targetClass.optString("type", "slot");
@@ -304,7 +356,7 @@ public class WidgetActionReceiver extends BroadcastReceiver {
 
             // Recalculate percentage & subject runway cleanly (including medical/od and 0-class clears)
             String subjectsJsonStr = prefs.getString("subjects_json", "[]");
-            if (subjectsJsonStr != null && !subjectsJsonStr.isEmpty()) {
+            if (!targetSubjectId.isEmpty() && subjectsJsonStr != null && !subjectsJsonStr.isEmpty()) {
                 JSONArray subjects = new JSONArray(subjectsJsonStr);
                 for (int s = 0; s < subjects.length(); s++) {
                     JSONObject sub = subjects.getJSONObject(s);
@@ -412,8 +464,8 @@ public class WidgetActionReceiver extends BroadcastReceiver {
                             conn.setRequestMethod("POST");
                             conn.setRequestProperty("Content-Type", "application/json");
                             conn.setRequestProperty("Authorization", "Bearer " + fToken);
-                            conn.setConnectTimeout(6000);
-                            conn.setReadTimeout(6000);
+                            conn.setConnectTimeout(2500);
+                            conn.setReadTimeout(3000);
                             conn.setDoOutput(true);
 
                             JSONObject payload = new JSONObject();
@@ -558,8 +610,15 @@ public class WidgetActionReceiver extends BroadcastReceiver {
             }
 
             if (earliestFutureMins != Integer.MAX_VALUE) {
-                int diffMins = earliestFutureMins - nowMins;
-                nextTriggerMs = nowMs + (diffMins * 60L * 1000L) + 2000L;
+                java.util.Calendar targetCal = java.util.Calendar.getInstance();
+                targetCal.set(java.util.Calendar.HOUR_OF_DAY, earliestFutureMins / 60);
+                targetCal.set(java.util.Calendar.MINUTE, earliestFutureMins % 60);
+                targetCal.set(java.util.Calendar.SECOND, 2);
+                targetCal.set(java.util.Calendar.MILLISECOND, 0);
+                nextTriggerMs = targetCal.getTimeInMillis();
+                if (nextTriggerMs <= nowMs) {
+                    nextTriggerMs = nowMs + 2000L;
+                }
             } else {
                 // Schedule refresh for 5 seconds past midnight for auto day-rollover
                 java.util.Calendar midnight = java.util.Calendar.getInstance();

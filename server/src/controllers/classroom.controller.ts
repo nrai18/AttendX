@@ -28,14 +28,18 @@ export class ClassroomController {
   static async joinClassroom(req: AuthenticatedRequest, res: Response) {
     try {
       const { joinCode } = req.body;
-      if (!joinCode) {
-        return res.status(400).json({ message: "Join code is required" });
+      if (typeof joinCode !== "string" || !joinCode.trim()) {
+        return res.status(400).json({ message: "Valid join code is required" });
       }
 
       const member = await ClassroomService.joinClassroom(req.user!.userId, joinCode);
       res.status(200).json(member);
     } catch (error: any) {
-      if (error.message.includes("Invalid join code") || error.message.includes("already a member")) {
+      if (
+        error?.status === 400 ||
+        error?.message?.includes("Invalid join code") ||
+        error?.message?.includes("already a member")
+      ) {
         return res.status(400).json({ message: error.message });
       }
       res.status(500).json({ message: "Failed to join classroom" });
@@ -159,10 +163,13 @@ export class ClassroomController {
       res.status(201).json(announcement);
     } catch (error: any) {
       console.error("[ClassroomController] createAnnouncement error:", error);
-      if (error.status === 403 || error.message.includes("Only") || error.message.includes("restricted")) {
+      if (error?.status === 400) {
+        return res.status(400).json({ message: error.message || "Invalid announcement payload" });
+      }
+      if (error?.status === 403 || error?.message?.includes("Only") || error?.message?.includes("restricted")) {
         return res.status(403).json({ message: error.message || "Posting restricted in this section" });
       }
-      res.status(500).json({ message: error.message || "Failed to create announcement" });
+      res.status(error?.status || 500).json({ message: error?.message || "Failed to create announcement" });
     }
   }
 

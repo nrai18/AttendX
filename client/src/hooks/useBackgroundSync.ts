@@ -1,27 +1,42 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useAuthStore, getAuthEpoch } from '../stores/authStore';
 import { useCacheStore } from '../stores/cacheStore';
 import { useOfflineStore } from '../stores/offlineStore';
 
 export const useBackgroundSync = () => {
-  const { isAuthenticated } = useAuthStore();
-  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-  const hasSynced = useRef(false);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const userId = useAuthStore((s) => s.user?.id);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const lastSyncedUserRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isAuthenticated) {
-      hasSynced.current = false;
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated || !userId) {
+      lastSyncedUserRef.current = null;
       return;
     }
-    if (!isOnline || hasSynced.current) return;
+    if (!isOnline || lastSyncedUserRef.current === userId) return;
 
-    hasSynced.current = true;
     let cancelled = false;
     const startAuthEpoch = getAuthEpoch();
 
     const performSync = async () => {
       if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
+      lastSyncedUserRef.current = userId;
       try {
         console.log("[BackgroundSync] Starting global offline pre-fetch...");
 
@@ -31,7 +46,16 @@ export const useBackgroundSync = () => {
         } catch (e) {
           console.error("Failed to flush offline queue", e);
         }
-        if (cancelled || getAuthEpoch() !== startAuthEpoch) return;
+        if (
+          cancelled ||
+          getAuthEpoch() !== startAuthEpoch ||
+          useOfflineStore.getState().queue.length > 0
+        ) {
+          if (useOfflineStore.getState().queue.length > 0) {
+            lastSyncedUserRef.current = null;
+          }
+          return;
+        }
 
         const syncStartVersion = useCacheStore.getState().mutationVersion;
 
@@ -153,7 +177,9 @@ export const useBackgroundSync = () => {
             .catch(() => {});
         } catch (err) {
           console.error("[BackgroundSync] Pre-fetch failed:", err);
-          hasSynced.current = false; // Allow retry if it failed (e.g. spotty network)
+          if (lastSyncedUserRef.current === userId) {
+            lastSyncedUserRef.current = null; // Allow retry if it failed (e.g. spotty network)
+          }
         }
       };
 
@@ -163,5 +189,5 @@ export const useBackgroundSync = () => {
         cancelled = true;
         clearTimeout(timer);
       };
-  }, [isAuthenticated, isOnline]);
+  }, [isAuthenticated, userId, isOnline]);
 };

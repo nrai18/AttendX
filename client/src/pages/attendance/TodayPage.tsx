@@ -28,8 +28,46 @@ import { SoundFX } from "../../utils/soundEffects";
 import { triggerDynamicHUD } from "../../components/ui/dynamic-island-hud";
 import { confirmDeleteToast } from "../../components/ui/confirm-delete-toast";
 import { WidgetBridgeService } from "../../services/WidgetBridgeService";
+import { NotificationService } from "../../services/NotificationService";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
 
+
+const toIstDateKey = (val: any): string | null => {
+  if (!val) return null;
+  const s = String(val);
+  if (!s.includes("T")) return s.slice(0, 10);
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return s.slice(0, 10);
+  return dt.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+};
+
+const formatIstShortDay = (dateStr: string): string =>
+  new Date(`${dateStr}T00:00:00Z`).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+  });
+
+const computeSubjectRunway = (attended: number, total: number, targetPct: number) => {
+  const safeTarget = Math.min(100, Math.max(0, Math.round(targetPct)));
+  const canMiss =
+    100 * attended >= safeTarget * total && safeTarget > 0
+      ? Math.floor((100 * attended - safeTarget * total) / safeTarget)
+      : 0;
+  const needAttend =
+    100 * attended < safeTarget * total && safeTarget < 100
+      ? Math.ceil((safeTarget * total - 100 * attended) / (100 - safeTarget))
+      : 0;
+  const statusText =
+    total === 0
+      ? "No classes recorded yet"
+      : canMiss > 0
+        ? `can miss ${canMiss} lecture${canMiss > 1 ? "s" : ""}`
+        : needAttend > 0
+          ? `need ${needAttend} lecture${needAttend > 1 ? "s" : ""}`
+          : "on track";
+  return { canMiss, needAttend, statusText };
+};
 
 interface AgendaItem {
   id: string;
@@ -115,45 +153,47 @@ export const TodayPage = () => {
           /last\s*(teaching|working)\s*day/i.test(e.title || ""),
         );
         const lastTeachingStr = lastTeachingEvt
-          ? (lastTeachingEvt.endDate || lastTeachingEvt.date || "").split(
-              "T",
-            )[0]
+          ? toIstDateKey(lastTeachingEvt.endDate || lastTeachingEvt.date)
           : null;
-        const semEndStr = cachedSem?.endDate
-          ? String(cachedSem.endDate).split("T")[0]
-          : null;
+        const commencementEvt = cachedEvts.find((e: any) =>
+          /commencement\s*of\s*classes|classes\s*(begin|commence|start)/i.test(
+            e.title || "",
+          ),
+        );
+        const semStartStr = commencementEvt
+          ? toIstDateKey(commencementEvt.date)
+          : toIstDateKey(cachedSem?.startDate);
+        const semEndStr = toIstDateKey(cachedSem?.endDate);
+        const isBeforeSemester = Boolean(semStartStr && dateStr < semStartStr);
         const isPastTeaching =
           (lastTeachingStr && dateStr > lastTeachingStr) ||
           (semEndStr && dateStr > semEndStr);
         const hasArchivedSlotsOnDate = allSlots.some((s: any) => {
           if (!s.validUntil) return false;
-          const fromKey = s.validFrom
-            ? String(s.validFrom).slice(0, 10)
-            : "0000-00-00";
-          const untilKey = String(s.validUntil).slice(0, 10);
+          const fromKey = toIstDateKey(s.validFrom) || "0000-00-00";
+          const untilKey = toIstDateKey(s.validUntil) || "9999-12-31";
           return fromKey <= dateStr && untilKey >= dateStr;
         });
 
-        const slotsForDay = isPastTeaching
-          ? []
-          : allSlots.filter((s: any) => {
-              if (s.dayOfWeek !== ttDay) return false;
-              if (s.validUntil) {
-                const untilDateKey = String(s.validUntil).slice(0, 10);
-                if (untilDateKey < dateStr) return false;
-                const fromDateKey = s.validFrom
-                  ? String(s.validFrom).slice(0, 10)
-                  : "0000-00-00";
-                if (fromDateKey > dateStr) return false;
-              } else {
-                if (hasArchivedSlotsOnDate) return false; // Block active timetable from leaking into archived timetable dates!
-                if (s.validFrom) {
-                  const fromDateKey = String(s.validFrom).slice(0, 10);
+        const slotsForDay =
+          isBeforeSemester || isPastTeaching
+            ? []
+            : allSlots.filter((s: any) => {
+                if (s.dayOfWeek !== ttDay) return false;
+                if (s.validUntil) {
+                  const untilDateKey = toIstDateKey(s.validUntil) || "0000-00-00";
+                  if (untilDateKey < dateStr) return false;
+                  const fromDateKey = toIstDateKey(s.validFrom) || "0000-00-00";
                   if (fromDateKey > dateStr) return false;
+                } else {
+                  if (hasArchivedSlotsOnDate) return false; // Block active timetable from leaking into archived timetable dates!
+                  if (s.validFrom) {
+                    const fromDateKey = toIstDateKey(s.validFrom) || "0000-00-00";
+                    if (fromDateKey > dateStr) return false;
+                  }
                 }
-              }
-              return true;
-            });
+                return true;
+              });
 
         const uniqueSlotsMap = new Map();
         slotsForDay.forEach((s: any) => {
@@ -488,9 +528,9 @@ export const TodayPage = () => {
 
       // Filter events active on dateStr
       const activeEvents = allEvents.filter((e: any) => {
-        const s = String(e.date || "").slice(0, 10);
-        const ed = String(e.endDate || e.date || "").slice(0, 10);
-        return s && dateStr >= s && dateStr <= ed;
+        const s = toIstDateKey(e.date);
+        const ed = toIstDateKey(e.endDate || e.date);
+        return Boolean(s && ed && dateStr >= s && dateStr <= ed);
       });
 
       const EVENT_PRIORITY: Record<string, number> = {
@@ -517,27 +557,31 @@ export const TodayPage = () => {
       // Find next upcoming event (date > dateStr)
       const futureEvents = allEvents
         .filter((e: any) => {
-          const s = String(e.date || "").slice(0, 10);
-          return s && s > dateStr;
+          const s = toIstDateKey(e.date);
+          return Boolean(s && s > dateStr);
         })
         .sort((a, b) => {
-          const sa = String(a.date || "").slice(0, 10);
-          const sb = String(b.date || "").slice(0, 10);
+          const sa = toIstDateKey(a.date) || "";
+          const sb = toIstDateKey(b.date) || "";
           return sa.localeCompare(sb);
         });
 
       const nextEvent = futureEvents.length > 0 ? futureEvents[0] : null;
+      const activeEvtType = String(
+        activeEvent?.eventType || activeEvent?.type || "",
+      ).toLowerCase();
+      const activeEvtTitle = String(activeEvent?.title || "").toLowerCase();
+      const isRestrictedHoliday =
+        activeEvtType === "restricted_holiday" ||
+        activeEvtTitle.includes("restricted");
 
       const isHoliday = Boolean(
         activeEvent?.isHoliday ||
-        ["holiday", "restricted_holiday", "vacation"].includes(
-          String(
-            activeEvent?.eventType || activeEvent?.type || "",
-          ).toLowerCase(),
-        ) ||
-        (activeEvent?.title || "").toLowerCase().includes("holiday") ||
-        (activeEvent?.title || "").toLowerCase().includes("vacation") ||
-        (activeEvent?.title || "").toLowerCase().includes("break"),
+          (!isRestrictedHoliday &&
+            (["holiday", "vacation"].includes(activeEvtType) ||
+              activeEvtTitle.includes("holiday") ||
+              activeEvtTitle.includes("vacation") ||
+              activeEvtTitle.includes("break"))),
       );
 
       const isExam = Boolean(
@@ -724,13 +768,15 @@ export const TodayPage = () => {
     return dayCache?.onboarding || null;
   });
   const [isLoading, setIsLoading] = useState<boolean>(() => {
-    if (dayCache?.agenda && dayCache.agenda.length > 0) return false;
+    if (dayCache) return false;
     if (
       initialTodayStatus?.isHoliday ||
       initialTodayStatus?.isExam ||
       initialTodayStatus?.activeEvent
     )
       return false;
+    const cachedSem = useCacheStore.getState().semester?.activeSemester;
+    if (cachedSem?.id) return false;
     const initialAgenda = resolveInitialAgenda(targetDateStr);
     return initialAgenda.length === 0;
   });
@@ -804,7 +850,7 @@ export const TodayPage = () => {
     }
   }, [versionGateCleared, isTransitionModalOpen, releaseOverlay]);
 
-  // Priority 4: open SemesterTransitionModal only after Version Gate (0), Personal Details (1), Tour (2), and Banner (3) settle
+  // Priority 4: open SemesterTransitionModal immediately after Version Gate (0), Personal Details (1), Tour (2), and Banner (3) settle
   useEffect(() => {
     if (!pendingTransitionPrompt) return;
     if (!versionGateCleared || !profileResolved || !tourResolved || !bannerResolved) return;
@@ -816,24 +862,10 @@ export const TodayPage = () => {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      const q = useOverlayQueueStore.getState();
-      if (
-        !q.versionGateCleared ||
-        !q.profileResolved ||
-        !q.tourResolved ||
-        !q.bannerResolved ||
-        (window as any).__ATTENDX_FORCED_UPDATE__ ||
-        (window as any).__ATTENDX_BANNER_OPEN__
-      ) {
-        return;
-      }
-      if (claimOverlay("transition")) {
-        setPendingTransitionPrompt(false);
-        setIsTransitionModalOpen(true);
-      }
-    }, 450);
-    return () => window.clearTimeout(timer);
+    if (claimOverlay("transition")) {
+      setPendingTransitionPrompt(false);
+      setIsTransitionModalOpen(true);
+    }
   }, [
     pendingTransitionPrompt,
     versionGateCleared,
@@ -852,6 +884,69 @@ export const TodayPage = () => {
   const [transitionStatus, setTransitionStatus] = useState<any>(() => {
     return useCacheStore.getState().semester?.transitionStatus ?? null;
   });
+
+  // Trigger transition popup immediately from cached state or explicit query param without waiting on sibling API calls
+  useEffect(() => {
+    if (isTransitionModalOpen || (window as any).__ATTENDX_FORCED_UPDATE__) return;
+    const hasPromptParam = searchParams.get("promptSemesterTransition") === "true";
+    const cachedSem = activeSemester || useCacheStore.getState().semester?.activeSemester;
+    const cachedTr = transitionStatus || useCacheStore.getState().semester?.transitionStatus;
+
+    let semEnded = false;
+    if (cachedSem?.endDate) {
+      const semEnd = new Date(cachedSem.endDate);
+      semEnd.setHours(23, 59, 59, 999);
+      semEnded = new Date() > semEnd;
+    }
+
+    if (hasPromptParam) {
+      if (versionGateCleared && claimOverlay("transition", { force: true })) {
+        setPendingTransitionPrompt(false);
+        setIsTransitionModalOpen(true);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("promptSemesterTransition");
+        setSearchParams(nextParams, { replace: true });
+      } else {
+        setPendingTransitionPrompt(true);
+      }
+      return;
+    }
+
+    const nextMeta = useCacheStore.getState().nextSemesterReminderMeta;
+    const isCommenceDayReached = Boolean(
+      cachedSem?.id &&
+        nextMeta?.commencementDate &&
+        nextMeta.previousSemesterId === cachedSem.id &&
+        targetDateStr >= nextMeta.commencementDate,
+    );
+
+    if (cachedSem?.id && (semEnded || isCommenceDayReached || Boolean(cachedTr?.shouldPromptTransition))) {
+      const stageKey = cachedTr?.transitionStage || "all_done";
+      const snoozeKey = `attendx_snoozed_transition_${cachedSem.id}_${stageKey}`;
+      const legacySessionKey = `attendx_dismissed_transition_${cachedSem.id}_${stageKey}`;
+      const commenceWakeKey = `attendx_commence_wake_${cachedSem.id}`;
+      // On Next Semester Commencement Date (or later), wake once even if snoozed earlier during break
+      if (isCommenceDayReached && !localStorage.getItem(commenceWakeKey)) {
+        try {
+          localStorage.setItem(commenceWakeKey, "true");
+          localStorage.removeItem(snoozeKey);
+          sessionStorage.removeItem(legacySessionKey);
+        } catch {}
+      }
+      let snoozedUntil = 0;
+      try {
+        snoozedUntil = Number(localStorage.getItem(snoozeKey) || 0);
+        if (snoozedUntil > 0 && snoozedUntil <= Date.now()) {
+          localStorage.removeItem(snoozeKey);
+        }
+      } catch {}
+      const isSnoozed = snoozedUntil > Date.now();
+      const dismissed = sessionStorage.getItem(legacySessionKey);
+      if (!isSnoozed && !dismissed) {
+        setPendingTransitionPrompt(true);
+      }
+    }
+  }, [activeSemester, transitionStatus, versionGateCleared, searchParams, claimOverlay, setSearchParams]);
   const [dismissedReplayBannerKey, setDismissedReplayBannerKey] = useState<string | null>(null);
   const [glidingExtraId, setGlidingExtraId] = useState<string | null>(null);
   const [dyingExtras, setDyingExtras] = useState<
@@ -1645,10 +1740,7 @@ export const TodayPage = () => {
       if (status !== "clear") {
         const newHistoryEntries = nextAgenda.map((item) => ({
           date: targetDateStr,
-          dateFormatted: new Date(targetDateStr).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "short",
-          }),
+          dateFormatted: formatIstShortDay(targetDateStr),
           subject: item.subject?.name || "Class",
           status:
             status === "present"
@@ -1727,19 +1819,15 @@ export const TodayPage = () => {
           });
         }
 
+        const subTargetPct = Number(
+          sub.target ?? sub.targetPercentage ?? targetPct,
+        );
         const pct = total > 0 ? (attended / total) * 100 : 0;
-        const canMiss =
-          pct >= targetPct
-            ? Math.floor(
-                (attended - (targetPct / 100) * total) / (targetPct / 100),
-              )
-            : 0;
-        const needAttend =
-          pct < targetPct && targetPct < 100
-            ? Math.ceil(
-                ((targetPct / 100) * total - attended) / (1 - targetPct / 100),
-              )
-            : 0;
+        const { canMiss, needAttend, statusText } = computeSubjectRunway(
+          attended,
+          total,
+          subTargetPct,
+        );
 
         return {
           ...sub,
@@ -1750,10 +1838,7 @@ export const TodayPage = () => {
           percentage: Number(pct.toFixed(1)),
           canMiss,
           needAttend,
-          statusText:
-            total === 0
-              ? "No classes recorded yet"
-              : `${attended}/${total} classes`,
+          statusText,
         };
       });
 
@@ -2393,29 +2478,14 @@ export const TodayPage = () => {
             const target =
               Number((s as any).target ?? (s as any).targetPercentage) ||
               (useAuthStore.getState().user?.targetAttendance ?? 75);
-            const canMiss =
-              s.percentage >= target && target > 0
-                ? Math.floor(
-                    (s.attended - (target / 100) * s.total) / (target / 100),
-                  )
-                : 0;
-            const needAttend =
-              s.percentage < target && target < 100
-                ? Math.ceil(
-                    ((target / 100) * s.total - s.attended) /
-                      (1 - target / 100),
-                  )
-                : 0;
+            const { canMiss, needAttend, statusText } = computeSubjectRunway(
+              s.attended,
+              s.total,
+              target,
+            );
             s.canMiss = canMiss;
             s.needAttend = needAttend;
-            s.statusText =
-              s.total === 0
-                ? "No classes recorded yet"
-                : canMiss > 0
-                  ? `can miss ${canMiss} lecture${canMiss > 1 ? "s" : ""}`
-                  : needAttend > 0
-                    ? `need ${needAttend} lecture${needAttend > 1 ? "s" : ""}`
-                    : "on track";
+            s.statusText = statusText;
             subjects[subIndex] = s;
 
             const totalAttended = subjects.reduce(
@@ -2619,9 +2689,46 @@ export const TodayPage = () => {
           useAttendanceStore.getState().activeSemesterId ||
           useCacheStore.getState().semester?.activeSemester?.id;
 
-        if (!existingDayCache && agendaRef.current.length === 0) {
+        if (!existingDayCache && !knownSem && agendaRef.current.length === 0) {
           setIsLoading(true);
         }
+
+        // Fire transition-status updates immediately upon resolution rather than blocking behind sibling agenda calls
+        const transitionStatusPromise = api
+          .get("/semesters/transition-status", { signal, silent: true, skipToast: true } as any)
+          .then((trRes) => {
+            if (signal?.aborted) return trRes;
+            const fetchedTrStatus = trRes?.data;
+            if (fetchedTrStatus?.hasActiveSemester) {
+              setTransitionStatus(fetchedTrStatus);
+              const curSemCache = useCacheStore.getState().semester;
+              useCacheStore.getState().setCache("semester", {
+                ...curSemCache,
+                transitionStatus: fetchedTrStatus,
+              });
+              NotificationService.syncPostExamAutoPauseState();
+              const trSem = fetchedTrStatus.activeSemester || curSemCache?.activeSemester;
+              const trEvents = useAttendanceStore.getState().events || curSemCache?.events || [];
+              NotificationService.scheduleNextSemesterCommencementReminder(trEvents, trSem).catch(() => {});
+
+              if (
+                fetchedTrStatus.shouldPromptTransition &&
+                !(window as any).__ATTENDX_FORCED_UPDATE__ &&
+                fetchedTrStatus.activeSemester?.id
+              ) {
+                const stageKey = fetchedTrStatus.transitionStage || "all_done";
+                const snoozeKey = `attendx_snoozed_transition_${fetchedTrStatus.activeSemester.id}_${stageKey}`;
+                const snoozedUntil = Number(localStorage.getItem(snoozeKey) || 0);
+                const dismissed = sessionStorage.getItem(
+                  `attendx_dismissed_transition_${fetchedTrStatus.activeSemester.id}_${stageKey}`,
+                );
+                if (snoozedUntil <= Date.now() && !dismissed) {
+                  setPendingTransitionPrompt(true);
+                }
+              }
+            }
+            return trRes;
+          });
 
         // If we haven't synced with the server yet, or if knownSem is missing/unverified, verify with /api/semesters/active
         const shouldQuerySem = !hasVerifiedSemesterRef.current || !knownSem;
@@ -2636,7 +2743,7 @@ export const TodayPage = () => {
             ),
             api.get(`/attendance/today?date=${reqDate}${force ? "&force=true" : ""}`, { signal }),
             api.get("/users/onboarding-status", { signal }),
-            api.get("/semesters/transition-status", { signal, silent: true, skipToast: true } as any),
+            transitionStatusPromise,
           ]);
 
         // CRITICAL RACE CONDITION GUARD:
@@ -2655,6 +2762,7 @@ export const TodayPage = () => {
         const semData =
           semSettled.status === "fulfilled" ? semSettled.value.data : knownSem;
         let statusRes = statusSettledInitial;
+        let fetchedTrStatus: any = null;
 
         if (semData) {
           setActiveSemester(semData);
@@ -2687,7 +2795,6 @@ export const TodayPage = () => {
           const hasPromptParam =
             searchParams.get("promptSemesterTransition") === "true";
 
-          let fetchedTrStatus: any = null;
           if (trSettled.status === "fulfilled" && trSettled.value?.data?.hasActiveSemester) {
             fetchedTrStatus = trSettled.value.data;
             setTransitionStatus(fetchedTrStatus);
@@ -2751,11 +2858,22 @@ export const TodayPage = () => {
             return;
           }
           nextAgenda = Array.isArray(res.value.data) ? res.value.data : [];
+          const viewLastTeaching = toIstDateKey(fetchedTrStatus?.lastTeachingDate);
+          const isTrTeachingEndedForReq = Boolean(
+            fetchedTrStatus?.isTeachingEnded &&
+              (!viewLastTeaching || reqDate > viewLastTeaching),
+          );
           // Self-heal ONLY if active timetable slots exist in cache
           if (
             nextAgenda.length === 0 &&
             semData &&
-            !(nextTodayStatus?.isHoliday || nextTodayStatus?.isExam)
+            !(
+              nextTodayStatus?.isHoliday ||
+              nextTodayStatus?.isExam ||
+              nextTodayStatus?.isBeforeSemester ||
+              nextTodayStatus?.isPastTeaching ||
+              isTrTeachingEndedForReq
+            )
           ) {
             const currentTtCache = useCacheStore.getState().timetable;
             const hasActiveSlots =
@@ -3289,16 +3407,13 @@ export const TodayPage = () => {
         : remarks !== undefined
           ? remarks
           : item.remarks;
-    let updatedAgenda: AgendaItem[] = [];
-    setAgenda((prev) => {
-      updatedAgenda = prev.map((a) =>
-        a.id === item.id
-          ? { ...a, status: normalizedStatus, remarks: nextRemarks }
-          : a,
-      );
-      agendaRef.current = updatedAgenda;
-      return updatedAgenda;
-    });
+    const updatedAgenda: AgendaItem[] = agendaRef.current.map((a) =>
+      a.id === item.id
+        ? { ...a, status: normalizedStatus, remarks: nextRemarks }
+        : a,
+    );
+    agendaRef.current = updatedAgenda;
+    setAgenda(updatedAgenda);
 
     // Synchronous optimistic write to cacheStore (guarantees calendar stays in sync offline)
     const state = useCacheStore.getState();
@@ -3459,6 +3574,16 @@ export const TodayPage = () => {
 
       s.percentage =
         s.total > 0 ? Number(((s.attended / s.total) * 100).toFixed(1)) : 0;
+      const subTarget = Number(
+        (s as any).target ??
+          (s as any).targetPercentage ??
+          useAuthStore.getState().user?.targetAttendance ??
+          75,
+      );
+      const runway = computeSubjectRunway(s.attended, s.total, subTarget);
+      (s as any).canMiss = runway.canMiss;
+      (s as any).needAttend = runway.needAttend;
+      (s as any).statusText = runway.statusText;
       subjects[subjectIndex] = s;
 
       const totalAttended = subjects.reduce(
@@ -3518,10 +3643,7 @@ export const TodayPage = () => {
       } else {
         currentHistoryLogs.unshift({
           date: targetDateStr,
-          dateFormatted: new Date(targetDateStr).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "short",
-          }),
+          dateFormatted: formatIstShortDay(targetDateStr),
           subject: item.subject?.name || "Class",
           status: normSt,
           time: item.startTime,
@@ -3772,23 +3894,19 @@ export const TodayPage = () => {
 
       const savedAttendanceId = !res.data?._queued ? res.data?.id : undefined;
 
-      let finalAgenda: AgendaItem[] = [];
-      setAgenda((prev) => {
-        const next = prev.map((a) =>
-          a.id === item.id
-            ? {
-                ...a,
-                status: normalizedStatus,
-                remarks: nextRemarks ?? a.remarks,
-                attendanceId:
-                  status === "clear" ? null : savedAttendanceId || a.attendanceId,
-              }
-            : a,
-        );
-        finalAgenda = next;
-        agendaRef.current = next;
-        return next;
-      });
+      const finalAgenda: AgendaItem[] = agendaRef.current.map((a) =>
+        a.id === item.id
+          ? {
+              ...a,
+              status: normalizedStatus,
+              remarks: nextRemarks ?? a.remarks,
+              attendanceId:
+                status === "clear" ? null : savedAttendanceId || a.attendanceId,
+            }
+          : a,
+      );
+      agendaRef.current = finalAgenda;
+      setAgenda(finalAgenda);
 
       if (status !== "clear") {
         localStorage.setItem("onboarding_attendance", "true");
@@ -3932,10 +4050,7 @@ export const TodayPage = () => {
         } else {
           currentHistoryLogs.unshift({
             date: targetDateStr,
-            dateFormatted: new Date(targetDateStr).toLocaleDateString("en-US", {
-              day: "numeric",
-              month: "short",
-            }),
+            dateFormatted: formatIstShortDay(targetDateStr),
             subject: item.subject?.name || "Class",
             status: normSt,
             time: item.startTime,
@@ -5369,7 +5484,7 @@ export const TodayPage = () => {
                             <span
                               className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
                                 isPrac
-                                  ? "bg-cyan-500/15 text-cyan-400 border-cyan-500/30"
+                                  ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-500/30"
                                   : "bg-primary/15 text-primary border-primary/30"
                               }`}
                             >
@@ -5635,10 +5750,19 @@ export const TodayPage = () => {
             setIsTransitionModalOpen(false);
             releaseOverlay("transition");
             if (activeSemester?.id) {
-              sessionStorage.setItem(
-                `attendx_dismissed_transition_${activeSemester.id}_${transitionStatus?.transitionStage || "all_done"}`,
-                "true",
-              );
+              const stageKey = transitionStatus?.transitionStage || "all_done";
+              try {
+                localStorage.setItem(
+                  `attendx_snoozed_transition_${activeSemester.id}_${stageKey}`,
+                  String(Date.now() + 24 * 60 * 60 * 1000),
+                );
+              } catch {}
+              try {
+                sessionStorage.setItem(
+                  `attendx_dismissed_transition_${activeSemester.id}_${stageKey}`,
+                  "true",
+                );
+              } catch {}
             }
           }}
           onSuccess={() => {

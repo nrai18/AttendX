@@ -1571,4 +1571,293 @@ export class EmailService {
       context: "admin_audit",
     });
   }
+
+  static formatInactivityMonthsLabel(months?: number | null): string {
+    if (!months || months <= 0) return "Never";
+    if (months === 1) return "1 month";
+    if (months === 12) return "1 year";
+    return `${months} months`;
+  }
+
+  static async sendSessionTerminatedInactivityEmail(
+    email: string,
+    params: {
+      name?: string | null;
+      deviceName: string;
+      location?: string | null;
+      lastActiveAt: Date | string;
+      inactivityMonths: number;
+      terminatedAt?: Date | string;
+      isDemo?: boolean;
+    }
+  ) {
+    const safeName = escapeHtml((params.name || "there").trim());
+    const safeEmail = escapeHtml(email);
+    const safeDevice = escapeHtml(params.deviceName || "Unknown Device");
+    const safeLocation = escapeHtml(params.location || "Unknown location");
+    const policyLabel = this.formatInactivityMonthsLabel(params.inactivityMonths);
+    const safePolicy = escapeHtml(policyLabel);
+    const formatDt = (d: Date | string) => {
+      const dt = d instanceof Date ? d : new Date(d);
+      if (Number.isNaN(dt.getTime())) return "N/A";
+      return (
+        dt.toLocaleString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }) + " IST"
+      );
+    };
+    const lastActiveStr = escapeHtml(formatDt(params.lastActiveAt));
+    const terminatedStr = escapeHtml(formatDt(params.terminatedAt || new Date()));
+    const demoBanner = params.isDemo
+      ? `<div style="margin:0 0 18px 0;padding:10px 14px;border-radius:10px;background-color:#fffbeb;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;">Demo Preview • Session Inactivity Termination Mail</div>`
+      : "";
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Session Terminated Due to Inactivity</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#ffffff;border-radius:20px;border:1px solid #e4e4e7;overflow:hidden;">
+          <tr>
+            <td style="padding:28px 32px 20px 32px;border-bottom:1px solid #f4f4f5;background-color:#18181b;color:#ffffff;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td>
+                    <img src="${LOGO_URL}" alt="AttendX" width="36" height="36" style="border-radius:10px;vertical-align:middle;" />
+                    <span style="margin-left:10px;font-size:18px;font-weight:800;letter-spacing:-0.02em;vertical-align:middle;">AttendX Security</span>
+                  </td>
+                  <td align="right" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#f59e0b;">
+                    Session Closed
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;">
+              ${demoBanner}
+              <h1 style="margin:0 0 12px 0;font-size:21px;line-height:1.3;font-weight:800;color:#18181b;">
+                Logged-in session terminated due to inactivity
+              </h1>
+              <p style="margin:0 0 18px 0;font-size:14px;line-height:1.65;color:#3f3f46;">
+                Hi ${safeName}, one of your signed-in AttendX sessions exceeded your configured inactivity window of <strong>${safePolicy}</strong> and has been automatically signed out to protect your account.
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 20px 0;background-color:#fafafa;border:1px solid #e4e4e7;border-radius:14px;">
+                <tr>
+                  <td style="padding:16px 18px;font-size:13px;line-height:1.7;color:#27272a;">
+                    <div><strong>Account:</strong> ${safeEmail}</div>
+                    <div><strong>Terminated Session:</strong> ${safeDevice}</div>
+                    <div><strong>Location:</strong> ${safeLocation}</div>
+                    <div><strong>Last Active:</strong> ${lastActiveStr}</div>
+                    <div><strong>Auto-Terminate Rule:</strong> ${safePolicy} of inactivity</div>
+                    <div><strong>Signed Out At:</strong> ${terminatedStr}</div>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 20px 0;font-size:13px;line-height:1.65;color:#52525b;">
+                Your classes, attendance logs, and account remain completely safe. Sign in again anytime on this device, or adjust your inactivity deadline under <strong>Settings &rarr; Edit Profile</strong> or <strong>Linked Devices</strong>.
+              </p>
+
+              <a href="${APP_URL}/login" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;background-color:#16a34a;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;border-radius:12px;">
+                Sign In to AttendX
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:18px 32px;background-color:#fafafa;border-top:1px solid #f4f4f5;font-size:12px;color:#71717a;">
+              AttendX • Automated Session Hygiene •
+              <a href="${PRIVACY_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Privacy</a> •
+              <a href="${TERMS_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Terms</a> •
+              <a href="${APP_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Download App</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    const from =
+      process.env.RESEND_SECURITY_EMAIL ||
+      "AttendX Security <security@mail.attendx.tech>";
+    return await this.sendEmailSafe({
+      from,
+      to: email,
+      subject: `${params.isDemo ? "[Demo] " : ""}[AttendX] Session terminated due to ${policyLabel} of inactivity`,
+      html,
+      text: `Hi ${params.name || "there"},\n\nYour logged-in AttendX session on "${params.deviceName}" (${params.location || "Unknown location"}) was terminated due to inactivity matching your ${policyLabel} setting.\n\nLast Active: ${formatDt(params.lastActiveAt)}\nSigned Out At: ${formatDt(params.terminatedAt || new Date())}\n\nYour account and attendance records remain intact. You can sign back in anytime or update your inactivity timeout inside Edit Profile or Linked Devices.\n\nSign in: ${APP_URL}/login`,
+      context: "session_terminated_inactivity",
+    });
+  }
+
+  static async sendAccountTerminatedEmail(
+    email: string,
+    params: {
+      name?: string | null;
+      reason: "inactivity" | "admin";
+      inactivityMonths?: number | null;
+      lastActiveAt?: Date | string | null;
+      terminatedAt?: Date | string;
+      adminEmail?: string | null;
+      note?: string | null;
+      isDemo?: boolean;
+    }
+  ) {
+    const safeName = escapeHtml((params.name || "there").trim());
+    const safeEmail = escapeHtml(email);
+    const monthsVal =
+      params.inactivityMonths && params.inactivityMonths > 0
+        ? params.inactivityMonths
+        : 1;
+    const policyLabel = this.formatInactivityMonthsLabel(monthsVal);
+    const safePolicy = escapeHtml(policyLabel);
+    const formatDt = (d: Date | string) => {
+      const dt = d instanceof Date ? d : new Date(d);
+      if (Number.isNaN(dt.getTime())) return "N/A";
+      return (
+        dt.toLocaleString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }) + " IST"
+      );
+    };
+    const terminatedStr = escapeHtml(formatDt(params.terminatedAt || new Date()));
+    const lastActiveStr = params.lastActiveAt
+      ? escapeHtml(formatDt(params.lastActiveAt))
+      : "No recorded activity";
+    const isInactivity = params.reason === "inactivity";
+    const badgeColor = isInactivity ? "#f59e0b" : "#ef4444";
+    const badgeText = isInactivity
+      ? "Inactivity Termination"
+      : "Terminated by Admin";
+    const headline = isInactivity
+      ? `Your AttendX account was terminated due to ${safePolicy} of inactivity`
+      : "Your AttendX account was terminated by an administrator";
+
+    const demoBanner = params.isDemo
+      ? `<div style="margin:0 0 18px 0;padding:10px 14px;border-radius:10px;background-color:#fffbeb;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;">Demo Preview • ${badgeText} Mail</div>`
+      : "";
+
+    const bodyParagraph = isInactivity
+      ? `<p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#3f3f46;">
+           Hi ${safeName}, your AttendX account (<strong>${safeEmail}</strong>) and its stored records have been permanently terminated because the account remained inactive past your selected inactivity deadline of <strong>${safePolicy}</strong>.
+         </p>
+         <div style="margin:0 0 20px 0;padding:14px 16px;border-radius:12px;background-color:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:13px;line-height:1.6;">
+           <strong>Want a longer window next time?</strong><br />
+           Since deleted accounts cannot be restored, please create a new AttendX account and immediately update your <strong>Inactivity Auto-Terminate</strong> deadline (e.g. 3 months, 6 months, 1 year, or Never) in the <strong>Personalize AttendX</strong> banner or <strong>Edit Profile</strong>.
+         </div>`
+      : `<p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#3f3f46;">
+           Hi ${safeName}, your AttendX account (<strong>${safeEmail}</strong>) and all associated records (subjects, semesters, attendance logs, linked devices, and classrooms) have been permanently terminated by an AttendX administrator.
+         </p>
+         ${
+           params.note
+             ? `<div style="margin:0 0 20px 0;padding:14px 16px;border-radius:12px;background-color:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px;line-height:1.6;"><strong>Administrator Note:</strong> ${escapeHtml(params.note)}</div>`
+             : ""
+         }`;
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AttendX Account Terminated</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#ffffff;border-radius:20px;border:1px solid #e4e4e7;overflow:hidden;">
+          <tr>
+            <td style="padding:28px 32px 20px 32px;border-bottom:1px solid #f4f4f5;background-color:#18181b;color:#ffffff;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td>
+                    <img src="${LOGO_URL}" alt="AttendX" width="36" height="36" style="border-radius:10px;vertical-align:middle;" />
+                    <span style="margin-left:10px;font-size:18px;font-weight:800;letter-spacing:-0.02em;vertical-align:middle;">AttendX Security</span>
+                  </td>
+                  <td align="right" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:${badgeColor};">
+                    ${badgeText}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 32px;">
+              ${demoBanner}
+              <h1 style="margin:0 0 12px 0;font-size:21px;line-height:1.3;font-weight:800;color:#18181b;">
+                ${headline}
+              </h1>
+              ${bodyParagraph}
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px 0;background-color:#fafafa;border:1px solid #e4e4e7;border-radius:14px;">
+                <tr>
+                  <td style="padding:16px 18px;font-size:13px;line-height:1.7;color:#27272a;">
+                    <div><strong>Account Email:</strong> ${safeEmail}</div>
+                    <div><strong>Termination Reason:</strong> ${isInactivity ? `Inactivity (${safePolicy} threshold)` : "Administrator action"}</div>
+                    <div><strong>Last Recorded Activity:</strong> ${lastActiveStr}</div>
+                    <div><strong>Terminated At:</strong> ${terminatedStr}</div>
+                    ${!isInactivity && params.adminEmail ? `<div><strong>Reviewed By:</strong> ${escapeHtml(params.adminEmail)}</div>` : ""}
+                  </td>
+                </tr>
+              </table>
+
+              <a href="${APP_URL}/signup" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;background-color:#18181b;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;border-radius:12px;">
+                Create New AttendX Account
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:18px 32px;background-color:#fafafa;border-top:1px solid #f4f4f5;font-size:12px;color:#71717a;">
+              AttendX • Account Lifecycle Notice •
+              <a href="${PRIVACY_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Privacy</a> •
+              <a href="${TERMS_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Terms</a> •
+              <a href="${APP_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer" style="color:#52525b;text-decoration:underline;">Download App</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    const from =
+      process.env.RESEND_SECURITY_EMAIL ||
+      "AttendX Security <security@mail.attendx.tech>";
+    const subject = isInactivity
+      ? `${params.isDemo ? "[Demo] " : ""}[AttendX] Account terminated after ${policyLabel} of inactivity`
+      : `${params.isDemo ? "[Demo] " : ""}[AttendX] Account terminated by administrator`;
+    const text = isInactivity
+      ? `Hi ${params.name || "there"},\n\nYour AttendX account (${email}) was permanently terminated due to inactivity matching your configured choice of ${policyLabel}.\n\nTo keep using AttendX with a different inactivity period, please create another account (${APP_URL}/signup) and change your Inactivity Auto-Terminate setting inside your Profile setup banner or Edit Profile.\n\nLast Active: ${params.lastActiveAt ? formatDt(params.lastActiveAt) : "No recorded activity"}\nTerminated At: ${formatDt(params.terminatedAt || new Date())}`
+      : `Hi ${params.name || "there"},\n\nYour AttendX account (${email}) and all linked data have been permanently terminated by an AttendX administrator.${params.note ? `\n\nNote: ${params.note}` : ""}\n\nTerminated At: ${formatDt(params.terminatedAt || new Date())}\nYou may register a fresh account anytime at ${APP_URL}/signup.`;
+
+    return await this.sendEmailSafe({
+      from,
+      to: email,
+      subject,
+      html,
+      text,
+      context: isInactivity ? "account_terminated_inactivity" : "account_terminated_admin",
+    });
+  }
 }

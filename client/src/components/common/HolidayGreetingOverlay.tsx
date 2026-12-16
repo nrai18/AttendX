@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { HolidayIconRenderer } from "./HolidayIconRenderer";
 import { Button } from "../ui/button";
+import { useScrollLock } from "../../hooks/useScrollLock";
+import { useBackHandlerStore } from "../../stores/backHandlerStore";
 
 interface HolidayGreetingOverlayProps {
   isOpen: boolean;
@@ -20,6 +22,16 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
   const [showPrompt, setShowPrompt] = useState(false);
   const [mounted, setMounted] = useState(false);
   const completedRef = React.useRef(false);
+  useScrollLock(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unregister = useBackHandlerStore.getState().register(() => {
+      onClose();
+      return true;
+    });
+    return () => unregister();
+  }, [isOpen, onClose]);
 
   const autoCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -73,7 +85,7 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
     <AnimatePresence>
       {isOpen && (
         <motion.div 
-          className="fixed inset-0 z-[9999] flex flex-col items-center justify-center p-4 bg-white/45 dark:bg-black/75 backdrop-blur-md cursor-pointer"
+          className="fixed inset-0 z-[10055] flex flex-col items-center p-4 bg-white/45 dark:bg-black/75 backdrop-blur-md cursor-pointer overflow-y-auto"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -83,7 +95,7 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
             onClick={(e) => e.stopPropagation()} 
             initial={{ scale: 0.8, y: 20 }}
             animate={{ scale: 1, y: 0 }}
-            className="flex flex-col items-center justify-center text-center max-w-md w-full"
+            className="my-auto flex flex-col items-center justify-center text-center max-w-md w-full"
           >
             {holidayAssetSrc && (
               <div className="w-full max-w-[250px] h-48 md:h-64 mb-8 flex items-center justify-center relative">
@@ -127,7 +139,7 @@ export const HolidayGreetingOverlay: React.FC<HolidayGreetingOverlayProps> = ({
                   <div className="flex flex-col gap-3">
                     <Button 
                       size="lg" 
-                      className="w-full text-lg rounded-xl h-14 font-semibold shadow-md dark:shadow-[0_0_20px_rgba(255,255,255,0.1)] bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-white/90 border border-slate-700/20 dark:border-transparent transition-all cursor-pointer"
+                      className="preserve-dark w-full text-lg rounded-xl h-14 font-semibold shadow-md dark:shadow-[0_0_20px_rgba(255,255,255,0.1)] bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-white/90 border border-slate-700/20 dark:border-transparent transition-all cursor-pointer"
                       onClick={() => {
                         onMarkOff();
                         onClose();

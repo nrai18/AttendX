@@ -202,6 +202,8 @@ export const ClassroomFeedPage = () => {
   const navigate = useNavigate();
   const cachedFeed = id ? useCacheStore.getState().classroom_feeds?.[id] : null;
   const [feed, setFeed] = useState<FeedData | null>(cachedFeed || null);
+  const feedRef = useRef<FeedData | null>(feed);
+  feedRef.current = feed;
   const [isLoading, setIsLoading] = useState(!cachedFeed);
 
   // Modals state
@@ -369,30 +371,29 @@ export const ClassroomFeedPage = () => {
         navigate("/classrooms", { replace: true });
         return;
       }
-      setFeed((prev) => {
-        // Preserve any poll with an in-flight optimistic vote so background polling never flickers it
-        let mergedData = data;
-        if (
-          prev &&
-          Array.isArray(prev.polls) &&
-          Array.isArray(data.polls) &&
-          inFlightPollIdsRef.current.size > 0
-        ) {
-          const localById = new Map(prev.polls.map((p) => [p.id, p]));
-          mergedData = {
-            ...data,
-            polls: data.polls.map((p: ClassroomPoll) =>
-              inFlightPollIdsRef.current.has(p.id) && localById.has(p.id)
-                ? localById.get(p.id)!
-                : p
-            ),
-          };
-        }
-        if (id) {
-          useCacheStore.getState().cacheClassroomFeed(id, mergedData);
-        }
-        return mergedData;
-      });
+      const prevFeed = feedRef.current;
+      // Preserve any poll with an in-flight optimistic vote so background polling never flickers it
+      let mergedData = data;
+      if (
+        prevFeed &&
+        Array.isArray(prevFeed.polls) &&
+        Array.isArray(data.polls) &&
+        inFlightPollIdsRef.current.size > 0
+      ) {
+        const localById = new Map(prevFeed.polls.map((p) => [p.id, p]));
+        mergedData = {
+          ...data,
+          polls: data.polls.map((p: ClassroomPoll) =>
+            inFlightPollIdsRef.current.has(p.id) && localById.has(p.id)
+              ? localById.get(p.id)!
+              : p
+          ),
+        };
+      }
+      if (id) {
+        useCacheStore.getState().cacheClassroomFeed(id, mergedData);
+      }
+      setFeed(mergedData);
     } catch (err: any) {
       const status = err?.response?.status;
       if (status === 403 || status === 404) {

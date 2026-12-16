@@ -2,6 +2,7 @@ import React from "react";
 
 interface Props {
   markdown: string;
+  accent?: "emerald" | "rose";
 }
 
 function parseFormattedText(text: string) {
@@ -10,7 +11,7 @@ function parseFormattedText(text: string) {
   return parts.map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**")) {
       return (
-        <strong key={i} className="font-bold text-slate-900 dark:text-slate-50 tracking-tight">
+        <strong key={i} className="font-bold text-stone-900 dark:text-stone-50 tracking-tight">
           {part.slice(2, -2)}
         </strong>
       );
@@ -119,7 +120,7 @@ export function condenseBulletHeadline(cleanText: string): string {
   return `**${trimmed}**`;
 }
 
-export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
+export const UpdateChangelog: React.FC<Props> = ({ markdown, accent = "emerald" }) => {
   if (!markdown) return null;
 
   // Unescape HTML entities if formatted by backend or GitHub Markdown parser
@@ -140,9 +141,13 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
   if (!normalized) return null;
 
   const lines = normalized.split("\n");
+  const dotColor =
+    accent === "rose"
+      ? "bg-rose-500 dark:bg-rose-400"
+      : "bg-emerald-600 dark:bg-emerald-400";
 
   return (
-    <div className="space-y-3 text-xs leading-relaxed text-muted-foreground dark:text-zinc-300">
+    <div className="space-y-2.5 text-xs leading-relaxed text-stone-700 dark:text-stone-300">
       {lines.map((line, idx) => {
         const trimmed = line.trim();
         if (!trimmed) return null;
@@ -157,7 +162,7 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
           return (
             <div
               key={idx}
-              className="rounded-2xl overflow-hidden border border-border/80 dark:border-white/10 shadow-lg my-2.5 max-h-56 bg-muted/20 dark:bg-white/[0.02]"
+              className="rounded-2xl overflow-hidden border border-stone-200/90 dark:border-white/[0.1] shadow-sm my-2 max-h-56 bg-stone-100/70 dark:bg-white/[0.03]"
             >
               <img
                 src={imgSrc}
@@ -178,17 +183,17 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
           return (
             <div
               key={idx}
-              className="pt-2.5 pb-1 border-b border-slate-900/10 dark:border-white/10 flex items-center gap-2"
+              className="pt-2 pb-1 border-b border-stone-200/80 dark:border-white/[0.08] flex items-center gap-2"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-              <h4 className="text-[11px] font-mono font-bold text-slate-900 dark:text-slate-50 uppercase tracking-wider">
+              <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
+              <h4 className="text-[10.5px] font-bold text-stone-600 dark:text-stone-300 uppercase tracking-wider">
                 {headerText}
               </h4>
             </div>
           );
         }
 
-        // 3. Bullet list items (- or *) — condensed to bold 1-line headings inside the app
+        // 3. Bullet list items (- or *) — condensed to bold 1-line headings inside clean inset cards
         if (trimmed.startsWith("-") || trimmed.startsWith("*")) {
           const cleanText = trimmed.replace(/^[-*]\s*/, "");
           const condensed = condenseBulletHeadline(cleanText);
@@ -196,10 +201,10 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
           return (
             <div
               key={idx}
-              className="py-2.5 px-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 flex items-center gap-2.5 shadow-xs min-w-0"
+              className="py-2.5 px-3.5 rounded-2xl bg-stone-100/85 dark:bg-white/[0.035] border border-stone-200/90 dark:border-white/[0.08] flex items-center gap-2.5 min-w-0"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
-              <div className="flex-1 min-w-0 text-slate-900 dark:text-slate-50 leading-snug break-words">
+              <span className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
+              <div className="flex-1 min-w-0 text-stone-900 dark:text-stone-100 leading-snug break-words">
                 {parseFormattedText(condensed)}
               </div>
             </div>
@@ -208,7 +213,7 @@ export const UpdateChangelog: React.FC<Props> = ({ markdown }) => {
 
         // 4. Regular Paragraphs
         return (
-          <p key={idx} className="text-slate-800 dark:text-zinc-200 leading-relaxed px-1 font-normal break-words [overflow-wrap:anywhere]">
+          <p key={idx} className="text-stone-700 dark:text-stone-300 leading-relaxed px-1 font-medium break-words [overflow-wrap:anywhere]">
             {parseFormattedText(trimmed)}
           </p>
         );

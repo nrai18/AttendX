@@ -17,6 +17,15 @@ import { useAttendanceStore } from "../../stores/attendanceStore";
 import { useSwipeable } from "react-swipeable";
 import { hapticSelection } from "../../utils/haptics";
 
+const toIstDateKey = (val: any): string | null => {
+  if (!val) return null;
+  const s = String(val);
+  if (!s.includes("T")) return s.slice(0, 10);
+  const dt = new Date(s);
+  if (isNaN(dt.getTime())) return s.slice(0, 10);
+  return dt.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+};
+
 interface DayDetail {
   id: string;
   subjectId?: string;
@@ -341,17 +350,17 @@ export const CalendarPage = () => {
         cacheState.semester?.activeSemester ||
         (!Array.isArray(ttStore) ? ttStore?.activeSemester : null);
       const lastTeachingDateKey = lastTeachingEvent
-        ? String(lastTeachingEvent.endDate || lastTeachingEvent.date || "").slice(0, 10)
+        ? toIstDateKey(lastTeachingEvent.endDate || lastTeachingEvent.date)
         : simBounds?.endDate
-          ? String(simBounds.endDate).slice(0, 10)
+          ? toIstDateKey(simBounds.endDate)
           : null;
-      const semEndDateKey = activeSem?.endDate ? String(activeSem.endDate).slice(0, 10) : null;
-      const semStartDateKey = activeSem?.startDate ? String(activeSem.startDate).slice(0, 10) : null;
+      const semEndDateKey = toIstDateKey(activeSem?.endDate);
+      const semStartDateKey = toIstDateKey(activeSem?.startDate);
       const commencementEvent = allEvents.find((e: any) =>
         /commencement\s*of\s*classes/i.test(String(e.title || ""))
       );
       const commencementDateKey = commencementEvent
-        ? String(commencementEvent.date || "").slice(0, 10)
+        ? toIstDateKey(commencementEvent.date)
         : semStartDateKey;
 
       const [year, m] = monthStr.split("-").map(Number);
@@ -372,9 +381,9 @@ export const CalendarPage = () => {
         const dbDay = jsDay === 0 ? 6 : jsDay - 1;
 
         const dayEvents = allEvents.filter((ev: any) => {
-          const s = String(ev.date || "").slice(0, 10);
-          const e = String(ev.endDate || ev.date || "").slice(0, 10);
-          return s && dateStr >= s && dateStr <= e;
+          const s = toIstDateKey(ev.date);
+          const e = toIstDateKey(ev.endDate || ev.date);
+          return Boolean(s && e && dateStr >= s && dateStr <= e);
         });
 
         if (dayEvents.length > 0) {
@@ -396,11 +405,7 @@ export const CalendarPage = () => {
         const todayEntry = todayCache[dateStr];
         const queueForDate = pendingQueue.filter((q: any) => {
           const p = q.data || (q as any).payload;
-          return (
-            p &&
-            (p.date === dateStr ||
-              String(p.date || "").slice(0, 10) === dateStr)
-          );
+          return Boolean(p && matchLogDate(p.date, dateStr));
         });
 
         const isBeforeSemester = Boolean(commencementDateKey && dateStr < commencementDateKey);
@@ -424,10 +429,8 @@ export const CalendarPage = () => {
 
       const hasArchivedSlotsOnDate = allSlots.some((s: any) => {
         if (!s.validUntil) return false;
-        const fromKey = s.validFrom
-          ? String(s.validFrom).slice(0, 10)
-          : "0000-00-00";
-        const untilKey = String(s.validUntil).slice(0, 10);
+        const fromKey = toIstDateKey(s.validFrom) || "0000-00-00";
+        const untilKey = toIstDateKey(s.validUntil) || "9999-12-31";
         return fromKey <= dateStr && untilKey >= dateStr;
       });
 
@@ -435,12 +438,10 @@ export const CalendarPage = () => {
         ? []
         : allSlots.filter((s: any) => {
             if (s.dayOfWeek !== dbDay) return false;
-            const fromKey = s.validFrom
-              ? String(s.validFrom).slice(0, 10)
-              : "0000-00-00";
+            const fromKey = toIstDateKey(s.validFrom) || "0000-00-00";
             if (fromKey > dateStr) return false;
             if (s.validUntil) {
-              const untilKey = String(s.validUntil).slice(0, 10);
+              const untilKey = toIstDateKey(s.validUntil) || "0000-00-00";
               if (untilKey < dateStr) return false;
             } else if (hasArchivedSlotsOnDate) {
               return false;
@@ -1041,7 +1042,7 @@ export const CalendarPage = () => {
 
         // Apply extra-class deletions across all days regardless of payload.date
         offlineQueue.forEach((q: any) => {
-          const ep = String(q.url || "");
+          const ep = String(q.url || q.endpoint || "");
           if (ep.includes("/timetable/extra-class") && String(q.method || "").toLowerCase() === "delete") {
             const deletedId = ep.split("/").pop();
             if (deletedId) {
@@ -1297,7 +1298,7 @@ export const CalendarPage = () => {
         // Overlay pending queue mutations for this month
         pendingQueue.forEach((q: any) => {
           const p = (q as any).data || (q as any).payload || {};
-          const dateStr = String(p.date || "").slice(0, 10);
+          const dateStr = toIstDateKey(p.date) || "";
           if (!dateStr.startsWith(monthStr)) return;
 
           let dayDetails = d.details[dateStr] ? [...d.details[dateStr]] : [];
@@ -1886,7 +1887,7 @@ export const CalendarPage = () => {
                               : status === "mixed"
                                 ? "bg-purple-500/20 text-purple-500"
                                 : status === "off"
-                                  ? "bg-yellow-500/20 text-yellow-500"
+                                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
                                   : "bg-muted text-muted-foreground"
                         }`}
                       >
@@ -2136,7 +2137,7 @@ export const CalendarPage = () => {
                               : status === "mixed"
                                 ? "bg-purple-500/20 text-purple-500"
                                 : status === "off"
-                                  ? "bg-yellow-500/20 text-yellow-500"
+                                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
                                   : "bg-muted text-muted-foreground"
                         }`}
                       >

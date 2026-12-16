@@ -137,7 +137,7 @@ function isRetryableAuthNetworkError(err: any): boolean {
   const status = err?.response?.status;
   const code = String(err?.code || "").toUpperCase();
   const msg = String(err?.message || "").toLowerCase();
-  if (status === 400 || status === 401 || status === 403 || status === 429) {
+  if (status === 400 || status === 401 || status === 403 || status === 426 || status === 429) {
     return false;
   }
   return (

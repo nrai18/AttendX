@@ -120,6 +120,7 @@ export const SemesterWrapPage: React.FC = () => {
   const [shareSnapshotMonthIdx, setShareSnapshotMonthIdx] = useState<number>(0);
   const [shareSnapshotRemark, setShareSnapshotRemark] = useState<string>("");
   const [selectedMonthIdx, setSelectedMonthIdx] = useState<number>(0);
+  const initMonthSemIdRef = useRef<string | null>(null);
   const [isMonthHovering, setIsMonthHovering] = useState<boolean>(false);
   const [selectedRemarkText, setSelectedRemarkText] = useState<string>("");
   const [activeRemarkIdx, setActiveRemarkIdx] = useState<number>(0);
@@ -239,16 +240,17 @@ export const SemesterWrapPage: React.FC = () => {
     };
   }, []);
 
-  // Initialize default interactive selections when snapshot updates
+  // Initialize default interactive selections when snapshot updates for a semester
   useEffect(() => {
     if (!snapshot) return;
-    if (snapshot.months.length > 0) {
+    if (snapshot.months.length > 0 && initMonthSemIdRef.current !== snapshot.semester.id) {
+      initMonthSemIdRef.current = snapshot.semester.id;
       setSelectedMonthIdx(snapshot.months.length - 1);
     }
     if (snapshot.remarksTape.length > 0 && !selectedRemarkText) {
       setSelectedRemarkText(snapshot.remarksTape[0].text);
     }
-  }, [snapshot]);
+  }, [snapshot, selectedRemarkText]);
 
   // Keep Replay soundtrack playing across the entire /wrap page; stop strictly on page exit / Back!
   useEffect(() => {
@@ -867,7 +869,7 @@ export const SemesterWrapPage: React.FC = () => {
               </div>
               <div className="text-[10.5px] text-white/55 mt-0.5 leading-snug truncate">
                 {snapshot.extraClasses?.missed
-                  ? `${snapshot.extraClasses.missedSamples[0]?.subjectName || "Bonus class"}`
+                  ? `${snapshot.extraClasses.missedSamples?.[0]?.subjectName || "Bonus class"}`
                   : "No bonus classes skipped"}
               </div>
             </div>
@@ -1854,7 +1856,7 @@ export const SemesterWrapPage: React.FC = () => {
                             </div>
                             <div className="text-[10px] text-white/55 truncate">
                               {snapshot.extraClasses?.missed
-                                ? snapshot.extraClasses.missedSamples[0]?.subjectName || "Missed bonus slot"
+                                ? snapshot.extraClasses.missedSamples?.[0]?.subjectName || "Missed bonus slot"
                                 : "No extra class missed"}
                             </div>
                           </div>

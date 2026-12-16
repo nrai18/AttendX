@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { flushSync } from "react-dom";
 import { Capacitor } from "@capacitor/core";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { triggerDynamicHUD } from "../components/ui/dynamic-island-hud";
@@ -67,94 +66,9 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       });
     }
 
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    // Hardware-accelerated View Transitions API (Chrome, Edge, Android WebView, Safari 18+)
-    if (
-      typeof document !== "undefined" &&
-      "startViewTransition" in document &&
-      !prefersReducedMotion
-    ) {
-      const root = document.documentElement;
-      let clientX: number | undefined;
-      let clientY: number | undefined;
-
-      if (event) {
-        if (
-          typeof event.clientX === "number" &&
-          typeof event.clientY === "number" &&
-          (event.clientX !== 0 || event.clientY !== 0)
-        ) {
-          clientX = event.clientX;
-          clientY = event.clientY;
-        } else if (event.touches && event.touches[0]) {
-          clientX = event.touches[0].clientX;
-          clientY = event.touches[0].clientY;
-        } else if (
-          event.currentTarget &&
-          typeof event.currentTarget.getBoundingClientRect === "function"
-        ) {
-          const rect = event.currentTarget.getBoundingClientRect();
-          clientX = rect.left + rect.width / 2;
-          clientY = rect.top + rect.height / 2;
-        }
-      }
-
-      const hasCoordinates = clientX !== undefined && clientY !== undefined;
-
-      if (hasCoordinates) {
-        root.classList.add("theme-ripple-active");
-      }
-
-      const transition = (document as any).startViewTransition(() => {
-        flushSync(() => {
-          set({ theme: validTheme });
-          applyThemeToDOM(validTheme, false);
-        });
-      });
-
-      if (hasCoordinates && transition.ready) {
-        const x = clientX!;
-        const y = clientY!;
-        const endRadius = Math.hypot(
-          Math.max(x, window.innerWidth - x),
-          Math.max(y, window.innerHeight - y)
-        );
-
-        transition.ready
-          .then(() => {
-            document.documentElement.animate(
-              {
-                clipPath: [
-                  `circle(0px at ${x}px ${y}px)`,
-                  `circle(${endRadius}px at ${x}px ${y}px)`,
-                ],
-              },
-              {
-                duration: 380,
-                easing: "cubic-bezier(0.16, 1, 0.3, 1)",
-                pseudoElement: "::view-transition-new(root)",
-              }
-            );
-          })
-          .catch(() => {});
-      }
-
-      if (transition.finished) {
-        transition.finished
-          .finally(() => {
-            root.classList.remove("theme-ripple-active");
-          })
-          .catch(() => {});
-      }
-      return;
-    }
-
-    // High-performance CSS transition fallback for older runtimes
+    // Instant zero-freeze theme switch (no compositor ViewTransition snapshot stall or DOM-wide CSS transition broadcast)
     set({ theme: validTheme });
-    applyThemeToDOM(validTheme, true);
+    applyThemeToDOM(validTheme, false);
   },
 
   toggleTheme: (event?: any) => {

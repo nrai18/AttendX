@@ -95,6 +95,14 @@ export class VoiceController {
     if (!text || typeof text !== 'string') {
       return res.status(400).json({ error: "Text is required" });
     }
+    const trimmedText = text.trim();
+    if (!trimmedText || trimmedText.length > 2500) {
+      return res.status(400).json({ error: "Text must be between 1 and 2500 characters" });
+    }
+    const sanitizedVoiceId = String(voice_id).trim();
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sanitizedVoiceId)) {
+      return res.status(400).json({ error: "Invalid voice identifier" });
+    }
 
     try {
       const elevenlabs = new ElevenLabsClient({
@@ -102,9 +110,9 @@ export class VoiceController {
       });
 
       const audioStream = await elevenlabs.textToSpeech.stream(
-        voice_id,
+        sanitizedVoiceId,
         {
-          text: text,
+          text: trimmedText,
           modelId: 'eleven_turbo_v2_5',
           outputFormat: 'mp3_44100_128',
         }

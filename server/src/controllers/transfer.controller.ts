@@ -40,14 +40,16 @@ function verifySyncToken(token: string): Record<string, any> | null {
 
 function sanitizeAvatarUrl(url?: string | null, seedName?: string): string {
   if (url && typeof url === "string" && url.trim().length > 0) {
-    let clean = url.trim();
-    if (clean.includes("/svg?")) {
-      return clean.replace("/svg?", "/png?");
+    const clean = url.trim();
+    if (!clean.startsWith("data:") && clean.length <= 500 && /^https?:\/\//i.test(clean)) {
+      if (clean.includes("/svg?")) {
+        return clean.replace("/svg?", "/png?");
+      }
+      if (clean.endsWith(".svg")) {
+        return clean.replace(/\.svg$/, ".png");
+      }
+      return clean;
     }
-    if (clean.endsWith(".svg")) {
-      return clean.replace(/\.svg$/, ".png");
-    }
-    return clean;
   }
   const name = seedName || "Student";
   return `https://api.dicebear.com/7.x/notionists/png?seed=${encodeURIComponent(name)}&size=256`;
@@ -114,7 +116,7 @@ export class TransferController {
     const receiverUserId = req.user!.userId;
 
     try {
-      if (!code || code.length !== 6) {
+      if (!code || typeof code !== "string" || !/^\d{6}$/.test(code)) {
         return res.status(400).json({ message: "Invalid 6-digit code." });
       }
 
@@ -185,10 +187,10 @@ export class TransferController {
     }
 
     try {
-      // 1. Deduplicate rapid repeated calls with the same token within 2 minutes (Redis NX + in-memory)
+      // 1. Deduplicate rapid repeated calls with the same token over full 16m token validity window
       const now = Date.now();
       for (const [key, timestamp] of confirmedSyncTokens.entries()) {
-        if (now - timestamp > 120_000) confirmedSyncTokens.delete(key);
+        if (now - timestamp > 16 * 60_000) confirmedSyncTokens.delete(key);
       }
       if (confirmedSyncTokens.has(_syncToken)) {
         console.log("[ConfirmSync] Dropped duplicate confirm-sync request.");
@@ -198,7 +200,7 @@ export class TransferController {
 
       if (redisClient.status === "ready" || redisClient.status === "connect") {
         try {
-          const claimed = await redisClient.set(`confirm_sync_lock:${_syncToken}`, "1", "EX", 120, "NX");
+          const claimed = await redisClient.set(`confirm_sync_lock:${_syncToken}`, "1", "EX", 960, "NX");
           if (claimed === null) {
             return res.status(200).json({ ok: true, duplicate: true });
           }
@@ -216,26 +218,46 @@ export class TransferController {
         return res.status(403).json({ message: "Forbidden _syncToken." });
       }
 
-      // Single-use enforcement: delete the transfer code once synced and record redemption in Redis + memory scoped to senderUserId:code
+      // Single-use atomic enforcement: ensure only the first receiver claims and confirms this code
       if (code && typeof code === "string") {
         const statusKey = `${senderUserId}:${code}`;
         for (const [k, v] of redeemedTransferCodes.entries()) {
-          if (now - v.redeemedAt > 15 * 60_000) redeemedTransferCodes.delete(k);
+          if (now - v.redeemedAt > 16 * 60_000) redeemedTransferCodes.delete(k);
         }
+
+        if (redisClient.status === "ready" || redisClient.status === "connect") {
+          try {
+            const firstClaim = await redisClient.set(
+              `peer_sync_claimed:${statusKey}`,
+              String(req.user!.userId),
+              "EX",
+              960,
+              "NX"
+            );
+            if (firstClaim === null) {
+              return res.status(200).json({ ok: true, duplicate: true });
+            }
+          } catch {}
+        }
+
+        const deleted = await prisma.shareTransfer
+          .deleteMany({ where: { code, senderUserId } })
+          .catch(() => ({ count: 1 }));
+        if (deleted.count === 0 && redeemedTransferCodes.has(statusKey)) {
+          return res.status(200).json({ ok: true, duplicate: true });
+        }
+
         redeemedTransferCodes.set(statusKey, { redeemedAt: now, retrieverName: retrieverName ?? null });
-        await Promise.all([
-          (redisClient.status === "ready" || redisClient.status === "connect")
-            ? redisClient
-                .set(
-                  `peer_sync_redeemed:${statusKey}`,
-                  JSON.stringify({ retrieverName: retrieverName ?? null }),
-                  "EX",
-                  900
-                )
-                .catch(() => {})
-            : Promise.resolve(),
-          prisma.shareTransfer.deleteMany({ where: { code, senderUserId } }).catch(() => {}),
-        ]);
+        if (redisClient.status === "ready" || redisClient.status === "connect") {
+          redisClient
+            .set(
+              `peer_sync_redeemed:${statusKey}`,
+              JSON.stringify({ retrieverName: retrieverName ?? null }),
+              "EX",
+              960
+            )
+            .catch(() => {});
+        }
       }
 
       const safeAvatar = sanitizeAvatarUrl(retrieverAvatarUrl, retrieverName);
@@ -261,6 +283,22 @@ export class TransferController {
     } catch (error) {
       console.error("[ConfirmSync] Error:", error);
       return res.status(500).json({ message: "Failed to send sync confirmation." });
+    }
+  }
+
+  // DELETE /api/transfer/cancel/:code
+  static async cancelTransfer(req: AuthenticatedRequest, res: Response) {
+    const { code } = req.params;
+    const senderUserId = req.user!.userId;
+    if (!code || typeof code !== "string" || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ message: "Invalid 6-digit code." });
+    }
+    try {
+      await prisma.shareTransfer.deleteMany({ where: { code, senderUserId } });
+      return res.status(200).json({ ok: true });
+    } catch (error) {
+      console.error("[CancelTransfer] Error:", error);
+      return res.status(500).json({ message: "Failed to cancel transfer code." });
     }
   }
 

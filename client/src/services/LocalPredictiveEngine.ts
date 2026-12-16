@@ -49,26 +49,25 @@ export class LocalPredictiveEngine {
       const overallPercentage =
         totalConducted > 0 ? (totalAttended / totalConducted) * 100 : 100;
 
-      // Planned leave buffer formula: floor((A - target*T) / target)
+      // Planned leave buffer formula (exact integer math): floor((100*A - target*T) / target)
       const safeLeaveAllowance =
-        overallPercentage >= globalTarget && totalConducted > 0
+        100 * totalAttended >= globalTarget * totalConducted && totalConducted > 0 && globalTarget > 0
           ? Math.max(
               0,
               Math.floor(
-                (totalAttended - (globalTarget / 100) * totalConducted) /
-                  (globalTarget / 100)
+                (100 * totalAttended - globalTarget * totalConducted) / globalTarget
               )
             )
           : 0;
 
-      // Recovery required formula: ceil((target*T - A) / (1 - target))
+      // Recovery required formula (exact integer math): ceil((target*T - 100*A) / (100 - target))
       const requiredToRecover =
-        overallPercentage < globalTarget && globalTarget < 100
+        100 * totalAttended < globalTarget * totalConducted && globalTarget < 100
           ? Math.max(
               0,
               Math.ceil(
-                ((globalTarget / 100) * totalConducted - totalAttended) /
-                  (1 - globalTarget / 100)
+                (globalTarget * totalConducted - 100 * totalAttended) /
+                  (100 - globalTarget)
               )
             )
           : 0;
@@ -187,7 +186,7 @@ export class LocalPredictiveEngine {
       const afternoonAttended = afternoonLogs.filter(
         (l: any) => {
           const s = String(l.status || '').toLowerCase();
-          return s === "present" || s === "medical" || s === "od";
+          return s === "present" || s === "attended" || s === "medical" || s === "od";
         }
       ).length;
       const afternoonStabilityPct =
@@ -197,6 +196,7 @@ export class LocalPredictiveEngine {
 
       // 4. Subject Vulnerability Ranking
       const subjectStatsList = (subjects || []).map((s: any) => {
+        const subTarget = Number(s.target ?? s.targetAttendance ?? globalTarget);
         const subTotal = Number(s.total) || 0;
         const subAttended = Number(s.attended) || 0;
         const subAbsent =
@@ -204,16 +204,13 @@ export class LocalPredictiveEngine {
             ? s.missed
             : Math.max(0, subTotal - subAttended);
         const subPct = subTotal > 0 ? (subAttended / subTotal) * 100 : 100;
-        const subSafeBuffer = Math.max(
-          0,
-          Math.floor((subAttended - (globalTarget / 100) * subTotal) / (globalTarget / 100))
-        );
+        const subSafeBuffer =
+          subTotal > 0 && subTarget > 0 && 100 * subAttended >= subTarget * subTotal
+            ? Math.max(0, Math.floor((100 * subAttended - subTarget * subTotal) / subTarget))
+            : 0;
         const subNeedAttend =
-          subPct < globalTarget && globalTarget < 100
-            ? Math.ceil(
-                ((globalTarget / 100) * subTotal - subAttended) /
-                  (1 - globalTarget / 100)
-              )
+          100 * subAttended < subTarget * subTotal && subTarget < 100
+            ? Math.max(0, Math.ceil((subTarget * subTotal - 100 * subAttended) / (100 - subTarget)))
             : 0;
 
         return {

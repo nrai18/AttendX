@@ -64,8 +64,14 @@ export class ClassroomService {
    * Joins an existing classroom using a join code.
    */
   static async joinClassroom(userId: string, joinCode: string) {
+    if (typeof joinCode !== "string" || !joinCode.trim()) {
+      const err = new Error("Invalid join code");
+      (err as any).status = 400;
+      throw err;
+    }
+    const normalizedCode = joinCode.trim().toUpperCase();
     const classroom = await prisma.classroom.findUnique({
-      where: { joinCode: joinCode.toUpperCase() },
+      where: { joinCode: normalizedCode },
     });
 
     if (!classroom || classroom.deletedAt) {
@@ -649,12 +655,36 @@ export class ClassroomService {
         if (typeof rawAtt !== "string") continue;
         const trimmed = rawAtt.trim();
         if (!trimmed) continue;
-        if (/^https:\/\/\S{1,2040}$/i.test(trimmed)) {
-          validatedAttachments.push(trimmed);
-        } else if (
-          trimmed.length <= MAX_DATA_URI_LENGTH &&
-          /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
-        ) {
+
+        const isValidUrlOrDataUri = (val: string) =>
+          /^https:\/\/\S{1,2040}$/i.test(val) ||
+          (val.length <= MAX_DATA_URI_LENGTH &&
+            /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(val));
+
+        if (trimmed.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            const urlVal = typeof parsed?.url === "string" ? parsed.url.trim() : "";
+            if (!urlVal || !isValidUrlOrDataUri(urlVal)) {
+              const err = new Error("Unsupported or oversized attachment. Only HTTPS links and PDF/PNG/JPEG/WEBP files (under 4MB) are allowed.");
+              (err as any).status = 400;
+              throw err;
+            }
+            validatedAttachments.push(
+              JSON.stringify({
+                name: typeof parsed.name === "string" ? parsed.name.slice(0, 180) : "Attachment",
+                type: typeof parsed.type === "string" ? parsed.type.slice(0, 80) : "application/octet-stream",
+                size: typeof parsed.size === "number" && Number.isFinite(parsed.size) ? Math.max(0, Math.round(parsed.size)) : 0,
+                url: urlVal,
+              })
+            );
+            continue;
+          } catch (e: any) {
+            if (e?.status === 400) throw e;
+          }
+        }
+
+        if (isValidUrlOrDataUri(trimmed)) {
           validatedAttachments.push(trimmed);
         } else {
           const err = new Error("Unsupported or oversized attachment. Only HTTPS links and PDF/PNG/JPEG/WEBP files (under 4MB) are allowed.");
@@ -702,10 +732,10 @@ export class ClassroomService {
         classroomId,
         announcementId: announcement.id,
         id: announcement.id,
-        title: data.title || "",
-        content: data.content || "",
-        body: data.content || "",
-        authorName: (announcement.createdBy as any)?.name || "Classroom Admin",
+        title: String(data.title || "").slice(0, 140),
+        content: String(data.content || "").slice(0, 400),
+        body: String(data.content || "").slice(0, 400),
+        authorName: String((announcement.createdBy as any)?.name || "Classroom Admin").slice(0, 80),
         importance: data.importance || "low",
         isPinned: String(Boolean(announcement.isPinned)),
         createdAt: announcement.createdAt ? new Date(announcement.createdAt).toISOString() : new Date().toISOString(),
@@ -803,7 +833,11 @@ export class ClassroomService {
         message: "Classroom disbanded, announcements purged, and enrolled peers notified",
       };
     } else {
-      // No enrolled peers: immediately purge the entire classroom row and foreign keys from the DB
+      // No enrolled peers: detach linked assignments & notes cleanly before deleting classroom
+      await Promise.all([
+        prisma.assignment.updateMany({ where: { classroomId }, data: { classroomId: null } }).catch(() => {}),
+        prisma.note.updateMany({ where: { classroomId }, data: { classroomId: null } }).catch(() => {}),
+      ]);
       await prisma.classroom.delete({
         where: { id: classroomId },
       }).catch((err) => console.error("[DeleteClassroom] Error deleting classroom row:", err));
@@ -951,6 +985,10 @@ export class ClassroomService {
     });
 
     if (classroom?.deletedAt && remaining === 0) {
+      await Promise.all([
+        prisma.assignment.updateMany({ where: { classroomId }, data: { classroomId: null } }).catch(() => {}),
+        prisma.note.updateMany({ where: { classroomId }, data: { classroomId: null } }).catch(() => {}),
+      ]);
       await prisma.classroom.delete({ where: { id: classroomId } }).catch(() => {});
     }
 

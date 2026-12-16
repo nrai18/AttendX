@@ -43,14 +43,16 @@ export class SubjectController {
   static async merge(req: AuthenticatedRequest, res: Response) {
     try {
       const { merges } = req.body;
-      if (!Array.isArray(merges)) {
-        return res.status(400).json({ error: "Invalid payload: merges must be an array" });
+      if (!Array.isArray(merges) || merges.some((m) => !m || typeof m.targetId !== "string" || typeof m.sourceId !== "string")) {
+        return res.status(400).json({ error: "Invalid payload: merges must be an array of { targetId, sourceId }" });
       }
       const results = await SubjectService.mergeSubjects(req.user!.userId, merges);
       await CacheService.invalidateUser(req.user!.userId);
       res.json({ message: "Subjects merged successfully", results });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      const msg = error?.message || "Failed to merge subjects";
+      const status = msg.includes("not found") || msg.includes("across different semesters") ? 400 : 500;
+      res.status(status).json({ error: msg });
     }
   }
 

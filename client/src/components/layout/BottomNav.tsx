@@ -176,11 +176,7 @@ export const BottomNav: React.FC = () => {
         return;
       }
       lastNavigatedPathRef.current = targetPath;
-      requestAnimationFrame(() => {
-        React.startTransition(() => {
-          navigate(targetPath);
-        });
-      });
+      navigate(targetPath);
     },
     [location.pathname, navigate]
   );
@@ -334,22 +330,22 @@ export const BottomNav: React.FC = () => {
               transition={{
                 x: {
                   type: "spring",
-                  stiffness: isPressing ? 280 : 200,
-                  damping: isPressing ? 27 : 25,
-                  mass: isPressing ? 0.65 : 0.85,
+                  stiffness: isPressing ? 460 : 380,
+                  damping: isPressing ? 34 : 30,
+                  mass: isPressing ? 0.5 : 0.6,
                   restDelta: 0.001,
                 },
                 scaleX: {
                   type: "spring",
-                  stiffness: 260,
-                  damping: 20,
-                  mass: 0.6,
+                  stiffness: 420,
+                  damping: 26,
+                  mass: 0.45,
                 },
                 scaleY: {
                   type: "spring",
-                  stiffness: 260,
-                  damping: 20,
-                  mass: 0.6,
+                  stiffness: 420,
+                  damping: 26,
+                  mass: 0.45,
                 },
                 y: {
                   type: "spring",
@@ -401,7 +397,7 @@ export const BottomNav: React.FC = () => {
                     triggerSmoothNavigate(item.path);
                   }
                 }}
-                className="relative flex flex-col items-center justify-center flex-1 py-1 z-10"
+                className="relative flex flex-col items-center justify-center flex-1 min-w-0 px-0.5 py-1 z-10"
               >
                 {/* Smooth Animated Icon Container */}
                 <motion.div
@@ -434,7 +430,7 @@ export const BottomNav: React.FC = () => {
                 {/* Label */}
                 <span
                   className={cn(
-                    "text-[10px] font-semibold mt-0.5 transition-colors duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] leading-none tracking-tight",
+                    "text-[10px] font-semibold mt-0.5 transition-colors duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] leading-none tracking-tight max-w-full truncate",
                     isHighlighted
                       ? cn(item.textClass, "font-bold")
                       : isActive

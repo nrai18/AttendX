@@ -38,6 +38,193 @@ const inFlightGetRequests = new Map<string, Promise<any>>();
 export function clearInFlightGetRequests() {
   inFlightGetRequests.clear();
 }
+
+let isRefreshing = false;
+let refreshEpoch = 0;
+let failedQueue: Array<{
+  resolve: (token: string) => void;
+  reject: (err: any) => void;
+  epoch: number;
+}> = [];
+
+export function resetRefreshState() {
+  refreshEpoch += 1;
+  isRefreshing = false;
+  if (failedQueue.length > 0) {
+    const err = new Error("Auth state changed during refresh");
+    failedQueue.forEach((prom) => prom.reject(err));
+    failedQueue = [];
+  }
+}
+
+const isTransientRefreshError = (err: any) =>
+  !err?.response ||
+  err.response.status === 0 ||
+  err.response.status >= 500 ||
+  err.code === "ECONNABORTED" ||
+  err.message === "Network Error" ||
+  (typeof err?.message === "string" && err.message.toLowerCase().includes("timeout"));
+
+const tryEnqueueOfflineMutation = (originalRequest: any): Promise<any> | null => {
+  if (!originalRequest) return null;
+  if (
+    originalRequest.headers?.["X-Offline-Retry"] ||
+    originalRequest.headers?.["x-offline-retry"] ||
+    (typeof originalRequest.headers?.get === "function" &&
+      originalRequest.headers.get("x-offline-retry"))
+  ) {
+    return null;
+  }
+  const methodLower = String(originalRequest.method || "").toLowerCase();
+  if (!["post", "put", "delete", "patch"].includes(methodLower)) return null;
+
+  let parsedData = originalRequest?.data;
+  if (typeof parsedData === "string") {
+    try {
+      parsedData = JSON.parse(parsedData);
+    } catch {}
+  }
+  const isFormDataPayload =
+    typeof FormData !== "undefined" &&
+    (originalRequest?.data instanceof FormData || parsedData instanceof FormData);
+  const urlPathOnly = String(originalRequest?.url || "")
+    .split("?")[0]
+    .replace(/\/+$/, "");
+  const methodUpper = methodLower.toUpperCase();
+  const hasPasswordPayload = Boolean(
+    parsedData &&
+      typeof parsedData === "object" &&
+      (parsedData.newPassword !== undefined ||
+        parsedData.oldPassword !== undefined),
+  );
+  const isOnlineOnlyEndpoint =
+    Boolean((originalRequest as any)?._skipAuthRefresh) ||
+    isFormDataPayload ||
+    hasPasswordPayload ||
+    urlPathOnly.includes("/transfer/") ||
+    urlPathOnly.includes("/auth/") ||
+    urlPathOnly.includes("/sync/") ||
+    urlPathOnly.includes("/ai/") ||
+    urlPathOnly.includes("/ocr-import") ||
+    urlPathOnly.includes("/import-rag") ||
+    urlPathOnly.includes("/data/export") ||
+    urlPathOnly.includes("/data/import") ||
+    urlPathOnly.includes("/users/onboarding-status") ||
+    urlPathOnly.includes("/users/sessions") ||
+    urlPathOnly.includes("/users/reset-") ||
+    (methodUpper === "DELETE" && urlPathOnly === "/users/me") ||
+    urlPathOnly.includes("/polls") ||
+    urlPathOnly.includes("/classrooms/join") ||
+    urlPathOnly.includes("/classrooms/create") ||
+    urlPathOnly.includes("/semesters/transition");
+
+  if (isOnlineOnlyEndpoint) return null;
+
+  const isUpdateOrDelete =
+    methodUpper === "PUT" || methodUpper === "PATCH" || methodUpper === "DELETE";
+
+  const ACTION_SEGMENTS = new Set([
+    "activate",
+    "toggle",
+    "complete",
+    "safe",
+    "clear",
+    "all",
+    "leave",
+    "members",
+    "permissions",
+    "announcements",
+    "swap",
+    "merge",
+    "reconcile",
+    "delete-batch",
+    "save-wizard",
+    "sync",
+    "extra-class",
+    "boundaries",
+    "mark",
+    "mark-day",
+  ]);
+  const STATIC_COLLECTION_SEGMENTS = new Set([
+    "attendance",
+    "timetable",
+    "subjects",
+    "assignments",
+    "events",
+    "classrooms",
+    "semesters",
+    "semester",
+    "users",
+  ]);
+  const segments = urlPathOnly.split("/").filter(Boolean);
+  const lastSegment = segments[segments.length - 1];
+  const prevSegment = segments[segments.length - 2];
+  let candidateSeg: string | undefined = lastSegment;
+  if (candidateSeg && ACTION_SEGMENTS.has(candidateSeg)) {
+    candidateSeg =
+      prevSegment &&
+      !ACTION_SEGMENTS.has(prevSegment) &&
+      !STATIC_COLLECTION_SEGMENTS.has(prevSegment)
+        ? prevSegment
+        : undefined;
+  }
+  if (candidateSeg && STATIC_COLLECTION_SEGMENTS.has(candidateSeg)) {
+    candidateSeg = undefined;
+  }
+
+  let existingId = parsedData?.id || parsedData?.tempId;
+  if (!existingId && candidateSeg) {
+    if (
+      (candidateSeg !== "mark" &&
+        candidateSeg !== "mark-day" &&
+        !isNaN(Number(candidateSeg))) ||
+      candidateSeg.length > 5
+    ) {
+      existingId = candidateSeg;
+    }
+  }
+
+  const isActionOnExistingEntity =
+    methodUpper === "POST" &&
+    Boolean(lastSegment && ACTION_SEGMENTS.has(lastSegment)) &&
+    !["extra-class", "announcements", "save-wizard"].includes(lastSegment || "");
+
+  let tempId: string;
+  if ((isUpdateOrDelete || isActionOnExistingEntity) && existingId) {
+    tempId = String(existingId);
+  } else {
+    tempId =
+      parsedData?.tempId ||
+      (typeof existingId === "string" && /^temp[-_]/.test(existingId)
+        ? existingId
+        : `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  }
+
+  useOfflineStore.getState().enqueue({
+    method: originalRequest.method,
+    url: originalRequest.url,
+    data: parsedData,
+    headers: originalRequest.headers,
+    tempId,
+  });
+
+  const payloadData =
+    typeof parsedData === "object" &&
+    parsedData &&
+    !(parsedData instanceof FormData)
+      ? parsedData
+      : {};
+  return Promise.resolve({
+    data: {
+      ...payloadData,
+      id:
+        (isUpdateOrDelete || isActionOnExistingEntity) && existingId
+          ? existingId
+          : tempId,
+      _queued: true,
+    },
+  });
+};
 const originalGet = api.get.bind(api);
 (api as any).get = function <T = any, R = AxiosResponse<T>, D = any>(url: string, config?: AxiosRequestConfig<D>): Promise<R> {
   if (config?.responseType === 'blob') {
@@ -291,8 +478,9 @@ api.interceptors.request.use(
     (config as any)._authToken = token;
 
     if (token && isTokenExpired(token)) {
-      if (!isRefreshing) {
+      if (!isRefreshing || refreshEpoch !== requestEpoch) {
         isRefreshing = true;
+        refreshEpoch = requestEpoch;
         try {
           let response;
           try {
@@ -307,24 +495,34 @@ api.interceptors.request.use(
             }
           }
           if (getAuthEpoch() !== requestEpoch) {
-            processQueue(new Error("Auth state changed during refresh"), null);
-            token = useAuthStore.getState().accessToken;
+            processQueue(new Error("Auth state changed during refresh"), null, requestEpoch);
+            const activeState = useAuthStore.getState();
+            if (activeState.isAuthenticated && activeState.accessToken) {
+              token = activeState.accessToken;
+            } else {
+              return Promise.reject(new Error("Auth state changed during refresh"));
+            }
           } else {
             token = response.data.accessToken;
             const { refreshToken } = response.data;
             useAuthStore.getState().setAccessToken(token);
             if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
-            processQueue(null, token);
+            processQueue(null, token, requestEpoch);
           }
         } catch (error: any) {
-          processQueue(error, null);
-          const isNetworkError = !error.response || error.response.status === 0 || error.response.status >= 500 || error.code === 'ECONNABORTED' || error.message === 'Network Error' || (error.message && error.message.toLowerCase().includes('timeout'));
+          processQueue(error, null, requestEpoch);
+          const isNetworkError = isTransientRefreshError(error);
           const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
           if (getAuthEpoch() !== requestEpoch) {
-            token = useAuthStore.getState().accessToken;
+            const activeState = useAuthStore.getState();
+            if (activeState.isAuthenticated && activeState.accessToken) {
+              token = activeState.accessToken;
+            } else {
+              return Promise.reject(error);
+            }
           } else if (!isNetworkError && !isOfflineNow) {
             useAuthStore.getState().logout(false, { redirectTo: "/login?retry=1" });
-            token = null;
+            return Promise.reject(error);
           } else {
             return Promise.reject(
               new axios.AxiosError(
@@ -337,16 +535,23 @@ api.interceptors.request.use(
             );
           }
         } finally {
-          isRefreshing = false;
+          if (refreshEpoch === requestEpoch) {
+            isRefreshing = false;
+          }
         }
       } else {
         try {
           token = await new Promise<string>((resolve, reject) => {
-            failedQueue.push({ resolve, reject });
+            failedQueue.push({ resolve, reject, epoch: requestEpoch });
           });
         } catch (queueErr: any) {
-          if (getAuthEpoch() !== requestEpoch) {
-            token = useAuthStore.getState().accessToken;
+          const activeState = useAuthStore.getState();
+          if (
+            getAuthEpoch() !== requestEpoch &&
+            activeState.isAuthenticated &&
+            activeState.accessToken
+          ) {
+            token = activeState.accessToken;
           } else {
             return Promise.reject(
               new axios.AxiosError(
@@ -371,19 +576,20 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: Silent Refresh on 401 Unauthorized
-let isRefreshing = false;
-let failedQueue: Array<{ resolve: (token: string) => void; reject: (err: any) => void }> = [];
-
-const processQueue = (error: any, token: string | null = null) => {
+const processQueue = (error: any, token: string | null = null, targetEpoch?: number) => {
+  const remaining: typeof failedQueue = [];
   failedQueue.forEach((prom) => {
+    if (targetEpoch !== undefined && prom.epoch !== targetEpoch) {
+      remaining.push(prom);
+      return;
+    }
     if (error || !token) {
       prom.reject(error || new Error("No access token returned from refresh"));
     } else {
       prom.resolve(token);
     }
   });
-  failedQueue = [];
+  failedQueue = remaining;
 };
 
 api.interceptors.response.use(
@@ -466,22 +672,35 @@ api.interceptors.response.use(
         }
       }
 
-      if (isRefreshing) {
+      const reqEpoch = (originalRequest as any)?._authEpoch ?? getAuthEpoch();
+      if (isRefreshing && refreshEpoch === reqEpoch) {
         originalRequest._retry = true;
         return new Promise((resolve, reject) => {
           failedQueue.push({
+            epoch: reqEpoch,
             resolve: (token: string) => {
               originalRequest.headers.Authorization = `Bearer ${token}`;
               resolve(api(originalRequest));
             },
-            reject: (err: any) => reject(err),
+            reject: (err: any) => {
+              const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+              if (isOfflineNow || isTransientRefreshError(err)) {
+                const queuedRes = tryEnqueueOfflineMutation(originalRequest);
+                if (queuedRes) {
+                  queuedRes.then(resolve).catch(reject);
+                  return;
+                }
+              }
+              reject(err);
+            },
           });
         });
       }
 
       originalRequest._retry = true;
       isRefreshing = true;
-      const refreshStartEpoch = getAuthEpoch();
+      const refreshStartEpoch = reqEpoch;
+      refreshEpoch = refreshStartEpoch;
 
       try {
         let response;
@@ -498,9 +717,9 @@ api.interceptors.response.use(
         }
 
         if (getAuthEpoch() !== refreshStartEpoch) {
-          processQueue(new Error("Auth state changed during refresh"), null);
+          processQueue(new Error("Auth state changed during refresh"), null, refreshStartEpoch);
           const fresh = useAuthStore.getState().accessToken;
-          if (fresh) {
+          if (fresh && useAuthStore.getState().isAuthenticated) {
             originalRequest.headers.Authorization = `Bearer ${fresh}`;
             return api(originalRequest);
           }
@@ -511,14 +730,14 @@ api.interceptors.response.use(
         useAuthStore.getState().setAccessToken(accessToken);
         if (refreshToken) useAuthStore.getState().setRefreshToken(refreshToken);
 
-        processQueue(null, accessToken);
+        processQueue(null, accessToken, refreshStartEpoch);
         useOfflineStore.getState().flushQueue();
         originalRequest.headers.Authorization = `Bearer ${accessToken}`;
         return api(originalRequest);
       
       } catch (refreshError: any) {
-        processQueue(refreshError, null);
-        const isNetworkError = !refreshError.response || refreshError.response.status === 0 || refreshError.response.status >= 500 || refreshError.code === 'ECONNABORTED' || refreshError.message === 'Network Error' || (refreshError.message && refreshError.message.toLowerCase().includes('timeout'));
+        processQueue(refreshError, null, refreshStartEpoch);
+        const isNetworkError = isTransientRefreshError(refreshError);
         const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
         const freshTokenAfterLogin = useAuthStore.getState().accessToken;
         if (getAuthEpoch() !== refreshStartEpoch && freshTokenAfterLogin && !isTokenExpired(freshTokenAfterLogin)) {
@@ -535,8 +754,9 @@ api.interceptors.response.use(
           return Promise.reject(refreshError);
         }
       } finally {
-
-        isRefreshing = false;
+        if (refreshEpoch === refreshStartEpoch) {
+          isRefreshing = false;
+        }
       }
     }
 
@@ -550,173 +770,9 @@ api.interceptors.response.use(
       [502, 503, 504].includes(error.response?.status);
 
     if (isNetworkOrOfflineError) {
-      let parsedData = originalRequest?.data;
-      if (typeof parsedData === "string") {
-        try {
-          parsedData = JSON.parse(parsedData);
-        } catch (e) {}
-      }
-      const isFormDataPayload =
-        typeof FormData !== "undefined" &&
-        (originalRequest?.data instanceof FormData || parsedData instanceof FormData);
-      const urlPathOnly = String(originalRequest?.url || "")
-        .split("?")[0]
-        .replace(/\/+$/, "");
-      const methodUpper = String(
-        originalRequest?.method || "GET",
-      ).toUpperCase();
-      const hasPasswordPayload = Boolean(
-        parsedData &&
-          typeof parsedData === "object" &&
-          (parsedData.newPassword !== undefined ||
-            parsedData.oldPassword !== undefined),
-      );
-      const isOnlineOnlyEndpoint =
-        Boolean((originalRequest as any)?._skipAuthRefresh) ||
-        isFormDataPayload ||
-        hasPasswordPayload ||
-        urlPathOnly.includes("/transfer/") ||
-        urlPathOnly.includes("/auth/") ||
-        urlPathOnly.includes("/sync/") ||
-        urlPathOnly.includes("/ai/") ||
-        urlPathOnly.includes("/ocr-import") ||
-        urlPathOnly.includes("/import-rag") ||
-        urlPathOnly.includes("/data/export") ||
-        urlPathOnly.includes("/data/import") ||
-        urlPathOnly.includes("/users/onboarding-status") ||
-        urlPathOnly.includes("/users/sessions") ||
-        urlPathOnly.includes("/users/reset-") ||
-        (methodUpper === "DELETE" && urlPathOnly === "/users/me") ||
-        urlPathOnly.includes("/polls") ||
-        urlPathOnly.includes("/classrooms/join") ||
-        urlPathOnly.includes("/classrooms/create") ||
-        urlPathOnly.includes("/semesters/transition");
-
-      // Offline mutation interceptor
-      if (
-        originalRequest &&
-        !(
-          originalRequest.headers?.["X-Offline-Retry"] ||
-          originalRequest.headers?.["x-offline-retry"] ||
-          (typeof originalRequest.headers?.get === "function" &&
-            originalRequest.headers.get("x-offline-retry"))
-        ) &&
-        ["post", "put", "delete", "patch"].includes(
-          originalRequest.method?.toLowerCase(),
-        ) &&
-        !isOnlineOnlyEndpoint
-      ) {
-        const isUpdateOrDelete =
-          methodUpper === "PUT" ||
-          methodUpper === "PATCH" ||
-          methodUpper === "DELETE";
-
-        const ACTION_SEGMENTS = new Set([
-          "activate",
-          "toggle",
-          "complete",
-          "safe",
-          "clear",
-          "all",
-          "leave",
-          "members",
-          "permissions",
-          "announcements",
-          "swap",
-          "merge",
-          "reconcile",
-          "delete-batch",
-          "save-wizard",
-          "sync",
-          "extra-class",
-          "boundaries",
-          "mark",
-          "mark-day",
-        ]);
-        const STATIC_COLLECTION_SEGMENTS = new Set([
-          "attendance",
-          "timetable",
-          "subjects",
-          "assignments",
-          "events",
-          "classrooms",
-          "semesters",
-          "semester",
-          "users",
-        ]);
-        const segments = urlPathOnly.split("/").filter(Boolean);
-        const lastSegment = segments[segments.length - 1];
-        const prevSegment = segments[segments.length - 2];
-        let candidateSeg: string | undefined = lastSegment;
-        if (candidateSeg && ACTION_SEGMENTS.has(candidateSeg)) {
-          candidateSeg =
-            prevSegment &&
-            !ACTION_SEGMENTS.has(prevSegment) &&
-            !STATIC_COLLECTION_SEGMENTS.has(prevSegment)
-              ? prevSegment
-              : undefined;
-        }
-        if (candidateSeg && STATIC_COLLECTION_SEGMENTS.has(candidateSeg)) {
-          candidateSeg = undefined;
-        }
-
-        // Extract ID from body or URL segments for preserving existing entity IDs on updates
-        let existingId = parsedData?.id || parsedData?.tempId;
-        if (!existingId && candidateSeg) {
-          if (
-            (candidateSeg !== "mark" &&
-              candidateSeg !== "mark-day" &&
-              !isNaN(Number(candidateSeg))) ||
-            candidateSeg.length > 5
-          ) {
-            existingId = candidateSeg;
-          }
-        }
-
-        const isActionOnExistingEntity =
-          methodUpper === "POST" &&
-          Boolean(lastSegment && ACTION_SEGMENTS.has(lastSegment)) &&
-          !["extra-class", "announcements", "save-wizard"].includes(
-            lastSegment || "",
-          );
-
-        // Determine temporary entity ID for re-keying and optimistic UI tracking
-        let tempId: string;
-        if ((isUpdateOrDelete || isActionOnExistingEntity) && existingId) {
-          // Never overwrite real database ID with a temp- prefix on PUT/PATCH/DELETE/toggle
-          tempId = String(existingId);
-        } else {
-          tempId =
-            parsedData?.tempId ||
-            (typeof existingId === "string" && /^temp[-_]/.test(existingId)
-              ? existingId
-              : `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-        }
-
-        useOfflineStore.getState().enqueue({
-          method: originalRequest.method,
-          url: originalRequest.url,
-          data: parsedData,
-          headers: originalRequest.headers,
-          tempId,
-        });
-
-        const payloadData =
-          typeof parsedData === "object" &&
-          parsedData &&
-          !(parsedData instanceof FormData)
-            ? parsedData
-            : {};
-        return Promise.resolve({
-          data: {
-            ...payloadData,
-            id:
-              (isUpdateOrDelete || isActionOnExistingEntity) && existingId
-                ? existingId
-                : tempId,
-            _queued: true,
-          },
-        });
+      const queuedRes = tryEnqueueOfflineMutation(originalRequest);
+      if (queuedRes) {
+        return queuedRes;
       }
     } else if (
       !axios.isCancel(error) &&

@@ -5,13 +5,38 @@ import { EmailService } from "./email.service";
 import { CacheService } from "./cache.service";
 import { resolveSafeUploadPath } from "../utils/fileValidation";
 import { isRootAdminEmail } from "../config/admin";
+import { invalidateSessionCache } from "../middleware/authenticate";
 
 export class UserService { 
 
-  static async deleteAccount(userId: string) {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+  static async deleteAccount(
+    userId: string,
+    options?: {
+      reason?: "self" | "inactivity" | "admin";
+      adminEmail?: string;
+      note?: string;
+      throwIfMissing?: boolean;
+    }
+  ) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        refreshTokens: {
+          orderBy: { lastActive: "desc" },
+          take: 1,
+          select: { lastActive: true },
+        },
+      },
+    });
+    if (!user) {
+      if (options?.throwIfMissing) {
+        throw new Error("User not found");
+      }
+      return;
+    }
+
+    const latestActiveAt = user.refreshTokens?.[0]?.lastActive || user.createdAt;
     const fsPromises = require('fs/promises');
-    const path = require('path');
 
     // 1. Delete stored documents from filesystem (after verifying safe path)
     const docs = await prisma.storedDocument.findMany({ where: { userId } });
@@ -27,30 +52,99 @@ export class UserService {
     // 2. Clean up all user records atomically in leaf-to-root order
     await prisma.$transaction(async (tx) => {
       await tx.shareTransfer.deleteMany({ where: { senderUserId: userId } });
-      await tx.assignment.deleteMany({ where: { classroom: { createdById: userId } } });
-      await tx.note.deleteMany({ where: { classroom: { createdById: userId } } });
-      await tx.export.deleteMany({ where: { OR: [{ userId }, { semester: { userId } }, { subject: { userId } }] } });
-      await tx.assignmentCompletion.deleteMany({ where: { userId } });
-      await tx.assignment.deleteMany({ where: { OR: [{ userId }, { subject: { userId } }] } });
-      await tx.note.deleteMany({ where: { OR: [{ userId }, { subject: { userId } }] } });
-      await tx.attendance.deleteMany({ where: { userId } });
+      await tx.classroomPollVote.deleteMany({
+        where: {
+          OR: [
+            { userId },
+            { poll: { OR: [{ createdById: userId }, { classroom: { createdById: userId } }] } },
+          ],
+        },
+      });
+      await tx.classroomPollOption.deleteMany({
+        where: {
+          poll: { OR: [{ createdById: userId }, { classroom: { createdById: userId } }] },
+        },
+      });
+      await tx.classroomPoll.deleteMany({
+        where: {
+          OR: [{ createdById: userId }, { classroom: { createdById: userId } }],
+        },
+      });
+      await tx.announcement.deleteMany({
+        where: {
+          OR: [{ createdById: userId }, { classroom: { createdById: userId } }],
+        },
+      });
+      await tx.assignmentCompletion.deleteMany({
+        where: {
+          OR: [
+            { userId },
+            { assignment: { OR: [{ userId }, { subject: { userId } }, { classroom: { createdById: userId } }] } },
+          ],
+        },
+      });
+      await tx.assignment.deleteMany({
+        where: { OR: [{ userId }, { subject: { userId } }, { classroom: { createdById: userId } }] },
+      });
+      await tx.note.deleteMany({
+        where: { OR: [{ userId }, { subject: { userId } }, { classroom: { createdById: userId } }] },
+      });
+      await tx.export.deleteMany({
+        where: { OR: [{ userId }, { semester: { userId } }, { subject: { userId } }] },
+      });
+      await tx.attendance.deleteMany({
+        where: {
+          OR: [{ userId }, { subject: { userId } }, { timetableSlot: { semester: { userId } } }],
+        },
+      });
       await tx.timetableOverride.deleteMany({ where: { semester: { userId } } });
       await tx.timetableSlot.deleteMany({ where: { semester: { userId } } });
       await tx.event.deleteMany({ where: { OR: [{ userId }, { semester: { userId } }] } });
-      await tx.classroomMember.deleteMany({ where: { userId } });
+      await tx.classroomMember.deleteMany({
+        where: { OR: [{ userId }, { classroom: { createdById: userId } }] },
+      });
       await tx.classroom.deleteMany({ where: { createdById: userId } });
       await tx.subject.deleteMany({ where: { userId } });
       await tx.semester.deleteMany({ where: { userId } });
+      await tx.feedback.deleteMany({ where: { userId } });
+      await tx.storedDocument.deleteMany({ where: { userId } });
+      await tx.notificationPreferences.deleteMany({ where: { userId } });
+      await tx.refreshToken.deleteMany({ where: { userId } });
       await tx.user.delete({ where: { id: userId } });
     });
+
+    try {
+      const { invalidateSessionCache } = require("../middleware/authenticate");
+      invalidateSessionCache(undefined, userId);
+    } catch {}
 
     try {
       await CacheService.invalidateUser(userId);
     } catch (e) {}
 
-    if (user && user.email) {
-      EmailService.sendAccountDeletionEmail(user.email, user.name || "User").catch(console.error);
+    if (user.email) {
+      const reason = options?.reason || "self";
+      if (reason === "inactivity" || reason === "admin") {
+        EmailService.sendAccountTerminatedEmail(user.email, {
+          name: user.name,
+          reason,
+          inactivityMonths: user.autoTerminateMonths ?? 1,
+          lastActiveAt: latestActiveAt,
+          adminEmail: options?.adminEmail,
+          note: options?.note,
+        }).catch((err) => {
+          console.error("[UserService:Email] Failed to dispatch account termination email:", err);
+        });
+      } else {
+        EmailService.sendAccountDeletionEmail(user.email, user.name || "User").catch(console.error);
+      }
     }
+
+    return {
+      deletedUserId: user.id,
+      email: user.email,
+      name: user.name,
+    };
   }
 
   static async getProfile(userId: string) {
@@ -69,6 +163,7 @@ export class UserService {
         theme: true,
         gender: true,
         birthday: true,
+        autoTerminateMonths: true,
         passwordHash: true,
         googleId: true,
         hasTakenAppTour: true,
@@ -84,7 +179,7 @@ export class UserService {
     };
   }
 
-  static async updateProfile(userId: string, data: any) {
+  static async updateProfile(userId: string, data: any, keepSessionId?: string) {
     const { newPassword, oldPassword } = data || {};
 
     // SEC-FIX: Strictly allowlist user-editable profile fields to prevent mass assignment
@@ -150,6 +245,22 @@ export class UserService {
       updateData.lastBirthdayEmailSentAt = null;
     }
 
+    if (updateData.autoTerminateMonths !== undefined) {
+      if (
+        updateData.autoTerminateMonths === null ||
+        updateData.autoTerminateMonths === "" ||
+        Number(updateData.autoTerminateMonths) === 0
+      ) {
+        updateData.autoTerminateMonths = null;
+      } else {
+        const parsedMonths = Number(updateData.autoTerminateMonths);
+        if (![1, 3, 6, 12].includes(parsedMonths)) {
+          throw new Error("Inactivity auto-terminate window must be Never, 1, 3, 6, or 12 months.");
+        }
+        updateData.autoTerminateMonths = parsedMonths;
+      }
+    }
+
     if (updateData.targetAttendance !== undefined) {
       const parsedTarget = Number(updateData.targetAttendance);
       if (!Number.isFinite(parsedTarget) || parsedTarget < 1 || parsedTarget > 100) {
@@ -180,11 +291,22 @@ export class UserService {
         theme: true,
         gender: true,
         birthday: true,
+        autoTerminateMonths: true,
         passwordHash: true,
       },
     });
 
     const { passwordHash, ...rest } = updatedUser;
+
+    if (newPassword) {
+      await prisma.refreshToken.deleteMany({
+        where: {
+          userId,
+          ...(keepSessionId ? { id: { not: keepSessionId } } : {}),
+        },
+      });
+      invalidateSessionCache(undefined, userId, keepSessionId);
+    }
 
     if (newPassword && targetUserEmail) {
       const timeStr = new Date().toLocaleString("en-IN", {
@@ -211,11 +333,71 @@ export class UserService {
     };
   }
 
+  static async pruneInactiveSessionsForUser(userId: string, keepSessionId?: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, name: true, autoTerminateMonths: true },
+    });
+    if (!user?.autoTerminateMonths || user.autoTerminateMonths <= 0) {
+      return [];
+    }
+
+    const cutoffDate = new Date();
+    cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
+
+    const inactive = await prisma.refreshToken.findMany({
+      where: {
+        userId,
+        lastActive: { lt: cutoffDate },
+        id: keepSessionId ? { not: keepSessionId } : undefined,
+      },
+      select: {
+        id: true,
+        browser: true,
+        os: true,
+        deviceType: true,
+        location: true,
+        lastActive: true,
+      },
+    });
+
+    if (inactive.length === 0) return [];
+
+    await prisma.refreshToken.deleteMany({
+      where: { id: { in: inactive.map((t) => t.id) } },
+    });
+
+    try {
+      const { invalidateSessionCache } = require("../middleware/authenticate");
+      for (const t of inactive) {
+        invalidateSessionCache(t.id);
+      }
+    } catch {}
+
+    await CacheService.del(userId, "user:sessions").catch(() => {});
+
+    if (user.email) {
+      for (const t of inactive) {
+        const deviceName = `${t.browser || t.deviceType || "App"} on ${t.os || "Device"}`;
+        EmailService.sendSessionTerminatedInactivityEmail(user.email, {
+          name: user.name,
+          deviceName,
+          location: t.location,
+          lastActiveAt: t.lastActive,
+          inactivityMonths: user.autoTerminateMonths,
+        }).catch((err) => {
+          console.error("[UserService:Email] Failed to dispatch session inactivity mail:", err);
+        });
+      }
+    }
+
+    return inactive.map((t) => t.id);
+  }
+
   static async getSessions(userId: string, sessionId?: string, req?: any) {
     // Non-blocking asynchronous garbage collection in the background
     setImmediate(async () => {
       try {
-        const user = await prisma.user.findUnique({ where: { id: userId }, select: { autoTerminateMonths: true } }) as any;
         const expired = await prisma.refreshToken.findMany({
           where: {
             userId,
@@ -225,35 +407,18 @@ export class UserService {
           select: { id: true }
         });
 
-        const staleIds = new Set<string>(expired.map((t) => t.id));
         if (expired.length > 0) {
           await prisma.refreshToken.deleteMany({ where: { id: { in: expired.map((t) => t.id) } } });
-        }
-
-        if (user?.autoTerminateMonths) {
-          const cutoffDate = new Date();
-          cutoffDate.setMonth(cutoffDate.getMonth() - user.autoTerminateMonths);
-          const inactive = await prisma.refreshToken.findMany({
-            where: {
-              userId,
-              lastActive: { lt: cutoffDate },
-              id: sessionId ? { not: sessionId } : undefined
-            },
-            select: { id: true }
-          });
-          for (const t of inactive) staleIds.add(t.id);
-          if (inactive.length > 0) {
-            await prisma.refreshToken.deleteMany({ where: { id: { in: inactive.map((t) => t.id) } } });
-          }
-        }
-
-        if (staleIds.size > 0) {
-          const { invalidateSessionCache } = require("../middleware/authenticate");
-          for (const id of staleIds) {
-            invalidateSessionCache(id);
-          }
+          try {
+            const { invalidateSessionCache } = require("../middleware/authenticate");
+            for (const t of expired) {
+              invalidateSessionCache(t.id);
+            }
+          } catch {}
           await CacheService.del(userId, "user:sessions").catch(() => {});
         }
+
+        await this.pruneInactiveSessionsForUser(userId, sessionId);
       } catch (error) {}
     });
 

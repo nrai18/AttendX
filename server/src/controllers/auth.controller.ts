@@ -95,7 +95,7 @@ export class AuthController {
   static async refresh(req: Request, res: Response) {
     try {
       // Prioritize explicit body token from client store over potentially stale/mismatched cookie
-      const oldRefreshToken = req.body.refreshToken || req.cookies.refreshToken;
+      const oldRefreshToken = req.body?.refreshToken || req.cookies?.refreshToken;
       if (!oldRefreshToken) {
         return res.status(401).json({ message: "No refresh token provided" });
       }
@@ -107,6 +107,7 @@ export class AuthController {
       const msg = error?.message || "";
       const isAuthFailure =
         msg === "Invalid or expired refresh token. Please login again." ||
+        msg === "Session terminated due to inactivity. Please login again." ||
         msg === "User not found" ||
         msg === "No refresh token provided";
       if (isAuthFailure) {

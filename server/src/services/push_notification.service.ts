@@ -18,17 +18,39 @@ export class PushNotificationService {
   }
 
   private static serializeData(data?: any, safeImageUrl?: string): Record<string, string> {
+    const MAX_FIELD_LEN = 900;
+    const MAX_TOTAL_BYTES = 3500;
+    const truncate = (s: string, max = MAX_FIELD_LEN) =>
+      s.length > max ? `${s.slice(0, max - 1)}…` : s;
+
     const stringifiedData: Record<string, string> = {};
     if (data) {
       for (const [key, val] of Object.entries(data)) {
-        if (val !== undefined) {
-          stringifiedData[key] = typeof val === 'string' ? val : JSON.stringify(val);
+        if (val === undefined || val === null) continue;
+        let str = typeof val === 'string' ? val : JSON.stringify(val);
+        // Never embed data:image base64 URIs in FCM data payload (exceeds 4KB FCM limit)
+        if ((key === 'avatarUrl' || key === 'imageUrl') && str.startsWith('data:')) {
+          continue;
         }
+        stringifiedData[key] = truncate(str);
       }
     }
-    if (safeImageUrl) {
-      stringifiedData.imageUrl = safeImageUrl;
-      stringifiedData.avatarUrl = safeImageUrl;
+    if (safeImageUrl && !safeImageUrl.startsWith('data:')) {
+      stringifiedData.imageUrl = truncate(safeImageUrl, 500);
+      stringifiedData.avatarUrl = truncate(safeImageUrl, 500);
+    }
+
+    // Enforce FCM 4KB total payload headroom
+    const trimOrder = ['content', 'body', 'subtitle', 'title', 'retrieverEmail', 'avatarUrl', 'imageUrl'];
+    for (const k of trimOrder) {
+      if (Buffer.byteLength(JSON.stringify(stringifiedData), 'utf8') <= MAX_TOTAL_BYTES) break;
+      if (stringifiedData[k] && stringifiedData[k].length > 160) {
+        stringifiedData[k] = truncate(stringifiedData[k], 160);
+      }
+    }
+    if (Buffer.byteLength(JSON.stringify(stringifiedData), 'utf8') > MAX_TOTAL_BYTES) {
+      delete stringifiedData.content;
+      delete stringifiedData.body;
     }
     return stringifiedData;
   }
@@ -53,27 +75,77 @@ export class PushNotificationService {
     };
   }
 
-  private static async purgeFailedTokens(tokens: string[], response: any) {
-    if (!response || response.failureCount <= 0) return;
+  private static readonly PERMANENT_DEAD_TOKEN_CODES = new Set([
+    'messaging/registration-token-not-registered',
+    'messaging/invalid-registration-token',
+  ]);
+
+  private static isPermanentOrTokenFailure(errorCode?: string, errorMessage?: string): boolean {
+    if (!errorCode) return false;
+    if (this.PERMANENT_DEAD_TOKEN_CODES.has(errorCode)) return true;
+    if (errorCode === 'messaging/invalid-argument') {
+      const msg = String(errorMessage || '').toLowerCase();
+      return msg.includes('registration token') || msg.includes('not a valid fcm registration token');
+    }
+    return false;
+  }
+
+  private static async unlinkDeadTokens(tokens: string[]): Promise<number> {
+    if (!tokens.length) return 0;
+    const uniqueTokens = Array.from(new Set(tokens.filter(Boolean)));
+    if (!uniqueTokens.length) return 0;
+
+    const matchingRows = await prisma.refreshToken
+      .findMany({
+        where: { fcmToken: { in: uniqueTokens } },
+        select: { userId: true },
+      })
+      .catch(() => [] as { userId: string }[]);
+
+    const updated = await prisma.refreshToken
+      .updateMany({
+        where: { fcmToken: { in: uniqueTokens } },
+        data: { fcmToken: null },
+      })
+      .catch(() => ({ count: 0 }));
+
+    if (matchingRows.length > 0) {
+      try {
+        const { CacheService } = require('./cache.service');
+        const affectedUsers = Array.from(new Set(matchingRows.map((r) => r.userId)));
+        await Promise.all(
+          affectedUsers.map((uid) =>
+            CacheService.del(uid, 'user:sessions').catch(() => {})
+          )
+        );
+      } catch {
+        // Non-fatal cache invalidation
+      }
+    }
+
+    if (updated.count > 0) {
+      console.log(
+        `[PushNotification] Unlinked ${updated.count} unsuccessful FCM token(s) from database.`
+      );
+    }
+    return updated.count;
+  }
+
+  private static async purgeFailedTokens(tokens: string[], response: any): Promise<number> {
+    if (!response || response.failureCount <= 0) return 0;
     const failedTokens: string[] = [];
     response.responses.forEach((resp: any, idx: number) => {
       if (!resp.success) {
         const errorCode = resp.error?.code;
-        if (
-          errorCode === 'messaging/invalid-registration-token' ||
-          errorCode === 'messaging/registration-token-not-registered'
-        ) {
+        if (this.isPermanentOrTokenFailure(errorCode, resp.error?.message)) {
           failedTokens.push(tokens[idx]);
         }
       }
     });
     if (failedTokens.length > 0) {
-      await prisma.refreshToken.updateMany({
-        where: { fcmToken: { in: failedTokens } },
-        data: { fcmToken: null },
-      }).catch(() => {});
-      console.log(`[PushNotification] Purged ${failedTokens.length} dead token(s) from database.`);
+      return await this.unlinkDeadTokens(failedTokens);
     }
+    return 0;
   }
 
   /**
@@ -117,15 +189,8 @@ export class PushNotificationService {
             data: stringifiedData,
           });
         } catch (err: any) {
-          if (
-            err.code === 'messaging/invalid-registration-token' ||
-            err.code === 'messaging/registration-token-not-registered'
-          ) {
-            await prisma.refreshToken.updateMany({
-              where: { fcmToken: tokens[0] },
-              data: { fcmToken: null },
-            });
-            console.log(`[PushNotification] Purged 1 dead token from database.`);
+          if (this.isPermanentOrTokenFailure(err?.code, err?.message)) {
+            await this.unlinkDeadTokens([tokens[0]]);
             return false;
           }
           throw err;
@@ -394,6 +459,9 @@ export class PushNotificationService {
         ...resolution,
         successCount: 0,
         failureCount: 0,
+        purgedTokensCount: 0,
+        updatedTargetTokenCount: 0,
+        updatedPushReadyUsersCount: resolution.pushReadyUsersCount,
         resolvedImageUrl: safeImageUrl || null,
         resolvedRoute: trimmedRoute || null,
       };
@@ -421,6 +489,7 @@ export class PushNotificationService {
     const BATCH_SIZE = 500;
     let successCount = 0;
     let failureCount = 0;
+    let purgedTokensCount = 0;
 
     for (let i = 0; i < resolution.tokens.length; i += BATCH_SIZE) {
       const batch = resolution.tokens.slice(i, i + BATCH_SIZE);
@@ -432,13 +501,26 @@ export class PushNotificationService {
       });
       successCount += response.successCount;
       failureCount += response.failureCount;
-      await this.purgeFailedTokens(batch, response);
+      purgedTokensCount += await this.purgeFailedTokens(batch, response);
     }
+
+    const updatedTargetTokenCount = Math.max(
+      0,
+      resolution.tokens.length - purgedTokensCount
+    );
+    const updatedPushReadyUsersCount = await prisma.user
+      .count({
+        where: { refreshTokens: { some: { fcmToken: { not: null } } } },
+      })
+      .catch(() => 0);
 
     return {
       ...resolution,
       successCount,
       failureCount,
+      purgedTokensCount,
+      updatedTargetTokenCount,
+      updatedPushReadyUsersCount,
       resolvedImageUrl: safeImageUrl || null,
       resolvedRoute: trimmedRoute || null,
     };

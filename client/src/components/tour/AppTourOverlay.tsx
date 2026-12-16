@@ -3,7 +3,12 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, ArrowRight, ArrowLeft, Sparkles, Compass, Share2, Play, Pause } from "lucide-react";
-import { APP_TOUR_STEPS, getCurrentAppVersion, useTourStore } from "../../stores/tourStore";
+import {
+  APP_TOUR_STEPS,
+  getCurrentAppVersion,
+  hasLocallyCompletedAppTour,
+  useTourStore,
+} from "../../stores/tourStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useOverlayQueueStore } from "../../stores/overlayQueueStore";
 import { useBackHandlerStore } from "../../stores/backHandlerStore";
@@ -76,15 +81,22 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
       return;
     }
 
+    if (user?.hasTakenAppTour === true || hasLocallyCompletedAppTour(user?.id)) {
+      if (user && user.hasTakenAppTour !== true) {
+        useAuthStore.getState().setUser({ ...user, hasTakenAppTour: true });
+        api
+          .patch("/users/onboarding-status", { hasTakenAppTour: true }, { silent: true, skipToast: true } as any)
+          .catch(() => {});
+      }
+      markTourResolved(true);
+      return;
+    }
+
     let cancelled = false;
     const t = window.setTimeout(async () => {
       if (cancelled) return;
       const latestTour = useTourStore.getState();
       if (latestTour.isEntryOpen || latestTour.isTourActive) return;
-      if (user?.hasTakenAppTour === true) {
-        markTourResolved(true);
-        return;
-      }
 
       if (user?.hasTakenAppTour === false) {
         maybePromptTour("onboarding", { hasTakenAppTour: false });
@@ -114,7 +126,7 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
       } catch {
         markTourResolved(true);
       }
-    }, 550);
+    }, 120);
 
     return () => {
       cancelled = true;
@@ -364,27 +376,25 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-[10040] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
-            onClick={dismissPrompt}
           >
             <motion.div
               initial={{ y: 72, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 72, opacity: 0 }}
               transition={{ type: "spring", stiffness: 290, damping: 26 }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden bg-white dark:bg-[#0e1411] text-slate-900 dark:text-white border border-black/10 dark:border-white/15 shadow-2xl pb-[env(safe-area-inset-bottom,0px)]"
+              className="relative w-full sm:max-w-md max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top,0px))] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#0e1411] text-slate-900 dark:text-white border border-black/10 dark:border-white/15 shadow-2xl pb-[env(safe-area-inset-bottom,0px)]"
             >
               <button
                 type="button"
                 onClick={dismissPrompt}
                 aria-label="Close tour prompt"
-                className="absolute top-3.5 right-3.5 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer transition"
+                className="preserve-dark absolute top-3.5 right-3.5 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer transition"
               >
                 <X className="w-4 h-4" />
               </button>
 
               {/* Visual Preview Header */}
-              <div className="p-5 pb-4 bg-gradient-to-br from-[#0e2618] via-[#122e1d] to-[#0a140f] text-white">
+              <div className="preserve-dark p-5 pb-4 bg-gradient-to-br from-[#0e2618] via-[#122e1d] to-[#0a140f] text-white">
                 <div className="rounded-2xl bg-black/40 border border-emerald-400/25 p-3.5 space-y-2.5 shadow-inner">
                   <div className="flex items-center justify-between text-[10px] font-mono text-emerald-300">
                     <span className="inline-flex items-center gap-1 font-bold">
@@ -423,14 +433,23 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                   From offline-first attendance marking to smart bunk forecasting and Semester Replay, take a quick guided tour.
                 </p>
 
-                <button
-                  type="button"
-                  onClick={() => startTour(mode)}
-                  className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 dark:bg-[#80ED99] dark:hover:bg-[#6ee755] text-white dark:text-[#07110c] font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-sm"
-                >
-                  <Compass className="w-4 h-4" />
-                  <span>Take a tour</span>
-                </button>
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => startTour(mode)}
+                    className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 dark:bg-[#80ED99] dark:hover:bg-[#6ee755] text-white dark:text-[#07110c] font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-sm"
+                  >
+                    <Compass className="w-4 h-4" />
+                    <span>Take a tour</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissPrompt}
+                    className="w-full py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] border border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-white/80 font-bold text-xs cursor-pointer transition"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>
@@ -452,7 +471,6 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                 <div
                   className="fixed left-0 right-0 top-0 bg-black/55"
                   style={{ height: targetRect.top }}
-                  onClick={endTour}
                 />
                 <div
                   className="fixed left-0 right-0 bg-black/55"
@@ -460,7 +478,6 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                     top: targetRect.top + targetRect.height,
                     bottom: activeTabRect ? 80 : 0,
                   }}
-                  onClick={endTour}
                 />
                 <div
                   className="fixed left-0 bg-black/55"
@@ -469,7 +486,6 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                     height: targetRect.height,
                     width: targetRect.left,
                   }}
-                  onClick={endTour}
                 />
                 <div
                   className="fixed right-0 bg-black/55"
@@ -478,7 +494,6 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                     height: targetRect.height,
                     left: targetRect.left + targetRect.width,
                   }}
-                  onClick={endTour}
                 />
                 <motion.div
                   key={`ring-${currentStep.id}`}
@@ -495,7 +510,7 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                 />
               </>
             ) : (
-              <div className="fixed inset-0 bg-black/45" onClick={endTour} />
+              <div className="fixed inset-0 bg-black/45" />
             )}
 
             {/* Highlighted active BottomNav tab indicator when visible on mobile */}
@@ -524,6 +539,21 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
               Skip
             </button>
 
+            {/* Anchored Pointer Arrow outside transformed motion.div */}
+            {isTargetSettled && targetRect && (
+              <div
+                className={`fixed z-[10061] w-3.5 h-3.5 rotate-45 bg-white dark:bg-[#101814] border-black/10 dark:border-white/15 pointer-events-none ${
+                  placeAbove ? "border-r border-b" : "border-l border-t"
+                }`}
+                style={{
+                  left: arrowLeft,
+                  top: placeAbove
+                    ? targetRect.top - 22
+                    : targetRect.top + targetRect.height + 7,
+                }}
+              />
+            )}
+
             {/* Anchored Tooltip Card — shown ONLY after reaching & settling on the target */}
             {isTargetSettled && (
               <motion.div
@@ -532,27 +562,9 @@ export const AppTourOverlay: React.FC<{ disabled?: boolean }> = ({ disabled = fa
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.96 }}
                 transition={{ duration: 0.2, ease: "easeOut" }}
-                className="fixed z-[10060] left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-[360px] rounded-2xl bg-white dark:bg-[#101814] text-slate-900 dark:text-white border border-black/10 dark:border-white/15 p-4 shadow-2xl space-y-2.5"
+                className="fixed z-[10060] left-4 right-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-[360px] max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-2xl bg-white dark:bg-[#101814] text-slate-900 dark:text-white border border-black/10 dark:border-white/15 p-4 shadow-2xl space-y-2.5"
                 style={{ top: tooltipTop }}
               >
-              {targetRect && (
-                <div
-                  className={`hidden sm:hidden`}
-                />
-              )}
-              {targetRect && (
-                <div
-                  className={`fixed w-3.5 h-3.5 rotate-45 bg-white dark:bg-[#101814] border-black/10 dark:border-white/15 pointer-events-none ${
-                    placeAbove ? "border-r border-b" : "border-l border-t"
-                  }`}
-                  style={{
-                    left: arrowLeft,
-                    top: placeAbove
-                      ? targetRect.top - 22
-                      : targetRect.top + targetRect.height + 7,
-                  }}
-                />
-              )}
 
               {/* Dynamic-timing node indicators */}
               <div className="flex items-center gap-1 pt-0.5">

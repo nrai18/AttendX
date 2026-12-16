@@ -8,6 +8,12 @@ export const registerCacheClearListener = (cb: () => void) => {
   onClearListeners.push(cb);
 };
 
+export type SummaryPauseReason =
+  | "post_exam"
+  | "pre_commencement"
+  | "no_timetable"
+  | "no_attendance";
+
 export interface CacheState {
   today: Record<string, any>; // key: dateStr
   calendar: Record<string, any>; // key: monthStr
@@ -19,14 +25,46 @@ export interface CacheState {
   subject_logs: Record<string, any>; // key: subjectId or 'all'
   all_logs?: any;
   insights: any;
+  admin_console?: {
+    stats?: any;
+    users?: any[];
+    banners?: any[];
+    media?: any[];
+    previewResult?: any;
+    exceptionEmails?: string[];
+    cachedAt?: number;
+  } | null;
   classrooms: any[] | null;
   classroom_feeds: Record<string, any>; // key: classroomId -> feed
   cacheClassrooms: (classrooms: any[]) => void;
   cacheClassroomFeed: (classroomId: string, feed: any) => void;
   appendClassroomAnnouncement: (classroomId: string, announcement: any) => void;
   reminderFrequency: FrequencyData;
+  preBreakReminderFrequency?: FrequencyData | null;
+  autoPausedPostExamSemesterId?: string | null;
+  autoPauseReason?: SummaryPauseReason | null;
+  nextSemesterReminderMeta?: {
+    previousSemesterId: string;
+    previousSemesterName?: string;
+    nextSemesterName?: string;
+    commencementDate: string;
+    updatedAt: number;
+  } | null;
   frequencyMemory: Record<string, string | undefined>;
   setReminderFrequency: (data: FrequencyData) => void;
+  setPreBreakReminderPreference: (data: FrequencyData) => void;
+  pauseSummariesPostExam: (semesterId: string, reason?: SummaryPauseReason) => void;
+  prepareNewSemesterPause: (semesterId: string) => void;
+  restoreSummariesForNewSemester: () => void;
+  setNextSemesterReminderMeta: (
+    meta: {
+      previousSemesterId: string;
+      previousSemesterName?: string;
+      nextSemesterName?: string;
+      commencementDate: string;
+      updatedAt: number;
+    } | null,
+  ) => void;
   mutationVersion: number;
   setCache: (key: string, data: any) => void;
   invalidateForMutation: (url?: string, method?: string, responseData?: any) => void;
@@ -47,6 +85,7 @@ export const useCacheStore = create<CacheState>()(
       subject_logs: {},
       all_logs: null,
       insights: null,
+      admin_console: null,
       classrooms: null,
       classroom_feeds: {},
       cacheClassrooms: (classrooms: any[]) => set({ classrooms }),
@@ -93,14 +132,65 @@ export const useCacheStore = create<CacheState>()(
           };
         }),
       reminderFrequency: { type: 'Daily' },
+      preBreakReminderFrequency: null,
+      autoPausedPostExamSemesterId: null,
+      autoPauseReason: null,
+      nextSemesterReminderMeta: null,
       frequencyMemory: { Weekly: 'Sun', Monthly: '1' },
       setReminderFrequency: (data: FrequencyData) =>
         set((state) => ({
           reminderFrequency: data,
+          ...(data.type !== 'Never'
+            ? { preBreakReminderFrequency: null, autoPauseReason: null }
+            : {}),
           frequencyMemory: data.subValue
             ? { ...state.frequencyMemory, [data.type]: data.subValue }
             : state.frequencyMemory,
         })),
+      setPreBreakReminderPreference: (data: FrequencyData) =>
+        set((state) => ({
+          preBreakReminderFrequency: data,
+          frequencyMemory: data.subValue
+            ? { ...state.frequencyMemory, [data.type]: data.subValue }
+            : state.frequencyMemory,
+        })),
+      pauseSummariesPostExam: (semesterId: string, reason: SummaryPauseReason = 'post_exam') =>
+        set((state) => {
+          const savedFreq =
+            state.reminderFrequency?.type && state.reminderFrequency.type !== 'Never'
+              ? state.reminderFrequency
+              : state.preBreakReminderFrequency || null;
+          return {
+            preBreakReminderFrequency: savedFreq,
+            reminderFrequency: { type: 'Never' },
+            autoPausedPostExamSemesterId: semesterId,
+            autoPauseReason: reason,
+          };
+        }),
+      prepareNewSemesterPause: (semesterId: string) =>
+        set((state) => {
+          const savedFreq =
+            state.reminderFrequency?.type && state.reminderFrequency.type !== 'Never'
+              ? state.reminderFrequency
+              : state.preBreakReminderFrequency || null;
+          return {
+            preBreakReminderFrequency: savedFreq,
+            reminderFrequency: { type: 'Never' },
+            autoPausedPostExamSemesterId: semesterId,
+            autoPauseReason: 'pre_commencement',
+            nextSemesterReminderMeta: null,
+          };
+        }),
+      restoreSummariesForNewSemester: () =>
+        set((state) => ({
+          reminderFrequency: state.preBreakReminderFrequency || state.reminderFrequency || { type: 'Daily' },
+          preBreakReminderFrequency: null,
+          autoPausedPostExamSemesterId: null,
+          autoPauseReason: null,
+          nextSemesterReminderMeta: null,
+        })),
+      setNextSemesterReminderMeta: (meta) =>
+        set({ nextSemesterReminderMeta: meta }),
       mutationVersion: 0,
       setCache: (key, data) =>
         set((state) => ({
@@ -296,11 +386,24 @@ export const useCacheStore = create<CacheState>()(
           subject_logs: {},
           all_logs: null,
           insights: null,
+          admin_console: preservePreferences ? state.admin_console : null,
           classrooms: null,
           classroom_feeds: {},
           reminderFrequency: preservePreferences
             ? state.reminderFrequency
             : { type: 'Daily' },
+          preBreakReminderFrequency: preservePreferences
+            ? state.preBreakReminderFrequency
+            : null,
+          autoPausedPostExamSemesterId: preservePreferences
+            ? state.autoPausedPostExamSemesterId
+            : null,
+          autoPauseReason: preservePreferences
+            ? state.autoPauseReason
+            : null,
+          nextSemesterReminderMeta: preservePreferences
+            ? state.nextSemesterReminderMeta
+            : null,
           frequencyMemory: preservePreferences
             ? state.frequencyMemory
             : { Weekly: 'Sun', Monthly: '1' },

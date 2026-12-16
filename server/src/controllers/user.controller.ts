@@ -288,7 +288,7 @@ export class UserController {
       }
 
       if (Object.keys(userData).length > 0) {
-        const updatedUser = await UserService.updateProfile(userId, userData);
+        const updatedUser = await UserService.updateProfile(userId, userData, req.user!.sessionId);
         await CacheService.invalidateUser(userId);
         res.status(200).json(updatedUser);
       } else {

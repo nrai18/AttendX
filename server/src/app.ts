@@ -44,9 +44,45 @@ app.use(helmet({ contentSecurityPolicy: false }));
 // Aggressively scrub all database queries and raw stack traces before they are sent to the client
 app.use(sanitizeErrorsMiddleware);
 
+const DEFAULT_ALLOWED_ORIGINS = new Set<string>([
+  "capacitor://localhost",
+  "ionic://localhost",
+  "http://localhost",
+  "https://localhost",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:4173",
+  "https://attendx.tech",
+  "https://www.attendx.tech",
+]);
+
+function isAllowedCorsOrigin(origin?: string): boolean {
+  if (!origin) return true; // Native mobile / server-to-server requests without Origin header
+  if (DEFAULT_ALLOWED_ORIGINS.has(origin)) return true;
+  if (/^https?:\/\/localhost(?::\d+)?$/i.test(origin)) return true;
+  if (/^https?:\/\/127\.0\.0\.1(?::\d+)?$/i.test(origin)) return true;
+  if (/^https:\/\/([a-z0-9-]+\.)?attendx\.tech$/i.test(origin)) return true;
+  if (/^https:\/\/attendx[a-z0-9-]*\.(?:onrender\.com|vercel\.app)$/i.test(origin)) return true;
+
+  const extra = [
+    process.env.CLIENT_URL,
+    process.env.FRONTEND_URL,
+    ...(String(process.env.ALLOWED_ORIGINS || "").split(",")),
+  ]
+    .map((v) => String(v || "").trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  if (extra.includes(origin.replace(/\/+$/, ""))) return true;
+  return false;
+}
+
 app.use(
   cors({
-    origin: true,
+    origin: (origin, callback) => {
+      if (isAllowedCorsOrigin(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
     exposedHeaders: ["X-TTS-Provider", "X-Idempotency-Replayed"],
   })
@@ -72,7 +108,10 @@ const limiter = rateLimit({
   max: 1000,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: (req) => req.path === "/health" || req.originalUrl === "/api/health",
+  skip: (req) =>
+    req.path === "/health" ||
+    req.path === "/healthz" ||
+    req.originalUrl.startsWith("/api/health"),
 });
 app.use("/api", limiter);
 
@@ -118,8 +157,11 @@ app.get("/api/curriculum/meta", (_req, res) => {
   res.status(200).json(CURRICULUM_META);
 });
 
-// Health check endpoint (pure process/memory check; zero DB queries so Render/uptime pings keep Node warm without waking Neon Postgres)
-app.get("/api/health", (_req, res) => {
+// Health check endpoints (pure process/memory check; zero DB queries so Render/uptime pings keep Node warm without waking Neon Postgres)
+const healthCheckHandler = (_req: express.Request, res: express.Response) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
   const mem = MemoryMonitor.getSnapshot();
   res.status(200).json({
     status: "ok",
@@ -134,7 +176,8 @@ app.get("/api/health", (_req, res) => {
       activeRequests: mem.activeRequests,
     },
   });
-});
+};
+app.get(["/api/health", "/api/healthz", "/health", "/healthz"], healthCheckHandler);
 
 // Error Handling Middleware for API
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

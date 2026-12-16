@@ -490,6 +490,31 @@ export class DataService {
       );
     }
 
+    const MAX_ENTRY_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
+    const MAX_TOTAL_UNCOMPRESSED_BYTES = 40 * 1024 * 1024;
+    const targetEntries = [subjectEntry, timetableEntry, logsEntry, eventsEntry, semesterEntry].filter(
+      (entry): entry is NonNullable<typeof entry> => Boolean(entry)
+    );
+    let totalDeclaredBytes = 0;
+    for (const entry of targetEntries) {
+      const declaredSize = Number(entry.header?.size || 0);
+      if (declaredSize > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+        throw new Error(`Backup archive entry "${entry.entryName}" exceeds 25MB uncompressed limit.`);
+      }
+      totalDeclaredBytes += declaredSize;
+    }
+    if (totalDeclaredBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error("Backup archive exceeds 40MB total uncompressed limit.");
+    }
+
+    const readBoundedEntryUtf8 = (entry: NonNullable<typeof subjectEntry>) => {
+      const buf = entry.getData();
+      if (buf.length > MAX_ENTRY_UNCOMPRESSED_BYTES) {
+        throw new Error(`Backup archive entry "${entry.entryName}" exceeds 25MB uncompressed limit.`);
+      }
+      return buf.toString("utf8");
+    };
+
     let activeSem = await prisma.semester.findFirst({
       where: { userId, isActive: true },
     });
@@ -498,8 +523,9 @@ export class DataService {
     let semesterMeta: any = null;
     if (semesterEntry) {
       try {
-        semesterMeta = JSON.parse(semesterEntry.getData().toString("utf8"));
-      } catch (e) {
+        semesterMeta = JSON.parse(readBoundedEntryUtf8(semesterEntry));
+      } catch (e: any) {
+        if (e?.message?.includes("exceeds 25MB")) throw e;
         console.warn("[DataService.importData] Failed to parse semester.json:", e);
       }
     }
@@ -530,20 +556,20 @@ export class DataService {
     };
 
     const subjectData = parse(
-      subjectEntry.getData().toString("utf8"),
+      readBoundedEntryUtf8(subjectEntry),
       parseOptions
     ) as any as Record<string, string>[];
     const timetableData = parse(
-      timetableEntry.getData().toString("utf8"),
+      readBoundedEntryUtf8(timetableEntry),
       parseOptions
     ) as any as Record<string, string>[];
     const logsData = parse(
-      logsEntry.getData().toString("utf8"),
+      readBoundedEntryUtf8(logsEntry),
       parseOptions
     ) as any as Record<string, string>[];
     const eventsData = eventsEntry
       ? ((parse(
-          eventsEntry.getData().toString("utf8"),
+          readBoundedEntryUtf8(eventsEntry),
           parseOptions
         ) as any) as Record<string, string>[])
       : [];

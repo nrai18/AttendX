@@ -76,10 +76,13 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
   const [parsedGroups, setParsedGroups] = useState<ParsedEventGroup[] | null>(null);
   const [selectedGroupIndex, setSelectedGroupIndex] = useState(0);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+  const [customGuidelines, setCustomGuidelines] = useState("");
+  const [includeHolidays, setIncludeHolidays] = useState(false);
 
   React.useEffect(() => {
     if (isOpen && !parsedGroups) {
-      api.get("/events/import-rag/cache").then(res => {
+      const qs = activeSemesterId ? `?semesterId=${encodeURIComponent(activeSemesterId)}` : "";
+      api.get(`/events/import-rag/cache${qs}`).then(res => {
         if (Array.isArray(res.data.events) && res.data.events.length > 0) {
           setParsedGroups(res.data.events);
           setSelectedGroupIndex(0);
@@ -87,7 +90,7 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
         }
       }).catch(console.error);
     }
-  }, [isOpen]);
+  }, [isOpen, activeSemesterId]);
 
   // Live telemetry step & timer progression while isParsing is active
   useEffect(() => {
@@ -115,7 +118,8 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
 
   const handleClearCache = async () => {
     try {
-      await api.delete("/events/import-rag/cache");
+      const qs = activeSemesterId ? `?semesterId=${encodeURIComponent(activeSemesterId)}` : "";
+      await api.delete(`/events/import-rag/cache${qs}`);
     } catch(e) {}
     setParsedGroups(null);
     setFile(null);
@@ -127,7 +131,7 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
     }
   };
 
-  const handleParse = async () => {
+  const handleParse = async (signal?: AbortSignal) => {
     if (!file) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       toast.error("Internet connection required for AI OCR calendar import.");
@@ -141,10 +145,17 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
       if (activeSemesterId) {
         formData.append("semesterId", activeSemesterId);
       }
+      if (customGuidelines.trim()) {
+        formData.append("customGuidelines", customGuidelines.trim().slice(0, 800));
+      }
+      if (includeHolidays) {
+        formData.append("includeHolidays", "true");
+      }
 
       const res = await api.post("/events/import-rag", formData, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 120000,
+        signal,
       });
 
       const groups: ParsedEventGroup[] = res.data.events;
@@ -155,6 +166,9 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
         setSelectedIndices(new Set(groups[0].events.map((_, i) => i)));
       }
     } catch (error: any) {
+      if (error?.name === "CanceledError" || error?.code === "ERR_CANCELED") {
+        return;
+      }
       console.error("Failed to parse calendar:", error);
       toast.error(error.response?.data?.error || "Failed to parse calendar document");
     } finally {
@@ -307,7 +321,7 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
                   <div className={`relative group ${isParsing ? 'pointer-events-none' : 'cursor-pointer'}`}>
                     <input
                       type="file"
-                      accept=".pdf,.txt,.csv"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                       disabled={isParsing}
                       onChange={handleFileChange}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
@@ -326,9 +340,62 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
                         {file ? file.name : "Click or drag to upload"}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {isParsing ? "AI layout scanner active..." : "Supports PDF, TXT"}
+                        {isParsing ? "AI layout scanner active..." : "Supports PDF, PNG, JPEG, WEBP (up to 15MB)"}
                       </p>
                     </div>
+                  </div>
+
+                  {/* Adaptive College Guidelines / Format Hints */}
+                  <div className="space-y-2.5 rounded-2xl border border-border/70 bg-muted/25 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-primary" />
+                        Calendar Guidelines & Hints (Optional)
+                      </label>
+                      <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+                        {customGuidelines.length}/800
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      maxLength={800}
+                      disabled={isParsing}
+                      value={customGuidelines}
+                      onChange={(e) => setCustomGuidelines(e.target.value)}
+                      placeholder="Optional: Describe column tracks, changed exam terminology (e.g. CT-1 = Midsem), or special date formatting..."
+                      className="w-full rounded-xl border border-input bg-background/70 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none disabled:opacity-50"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        "Odd & Even tracks in separate columns",
+                        "Preserve Saturday working overrides",
+                        "Include lab & theory exam windows",
+                      ].map((hint) => (
+                        <button
+                          key={hint}
+                          type="button"
+                          disabled={isParsing}
+                          onClick={() =>
+                            setCustomGuidelines((prev) =>
+                              prev.includes(hint) ? prev : prev ? `${prev}; ${hint}` : hint
+                            )
+                          }
+                          className="text-[10px] font-semibold px-2 py-1 rounded-lg bg-background border border-border hover:border-primary/40 text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          + {hint}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={includeHolidays}
+                        disabled={isParsing}
+                        onChange={(e) => setIncludeHolidays(e.target.checked)}
+                        className="rounded border-border text-primary focus:ring-primary/40"
+                      />
+                      <span>Also extract public/gazetted holidays directly from this file</span>
+                    </label>
                   </div>
 
                   {/* Live Multi-Stage AI Parsing Telemetry Panel */}
@@ -395,7 +462,9 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
                     <RunActionButton 
                       fullWidth
                       disabled={!file || isParsing}
+                      isRunning={isParsing}
                       action={handleParse}
+                      onCancel={() => setIsParsing(false)}
                       idleLabel="Extract Events"
                       doneLabel="Data Finalized"
                       idleIcon={<Upload className="h-5 w-5 fill-current text-primary-foreground opacity-90" />}
@@ -493,24 +562,27 @@ export const CalendarImportModal: React.FC<CalendarImportModalProps> = ({ isOpen
                       );
                     })}
                   </div>
-
-                  <div className="flex gap-3 pt-4 border-t border-border/50">
-                    <button
-                      onClick={() => setParsedGroups(null)}
-                      className="flex-1 py-3 px-4 bg-muted text-foreground font-semibold rounded-xl hover:bg-muted/80 transition-colors"
-                    >
-                      Back
-                    </button>
-                    <SaveToggle
-                      onClick={handleSave}
-                      idleText={`Save ${selectedIndices.size} Events`}
-                      savedText="Imported!"
-                      size="sm"
-                    />
-                  </div>
                 </div>
               )}
             </div>
+
+            {parsedGroups && (
+              <div className="flex items-center gap-3 p-4 sm:px-6 border-t border-border/60 bg-muted/30 shrink-0">
+                <button
+                  onClick={() => setParsedGroups(null)}
+                  disabled={isSaving}
+                  className="flex-1 py-2.5 px-4 bg-muted text-foreground font-semibold rounded-xl hover:bg-muted/80 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Back
+                </button>
+                <SaveToggle
+                  onClick={handleSave}
+                  idleText={`Save ${selectedIndices.size} Events`}
+                  savedText="Imported!"
+                  size="sm"
+                />
+              </div>
+            )}
           </motion.div>
         </div>
       )}

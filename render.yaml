@@ -4,6 +4,7 @@ services:
     env: node
     buildCommand: npm install && cd server && npm install && npm run build && cd ../client && npm install && npm run build
     startCommand: cd server && npm start
+    healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
         fromDatabase:

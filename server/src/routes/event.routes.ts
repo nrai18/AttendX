@@ -5,9 +5,9 @@ import { CalendarRagController } from "../controllers/calendar_rag.controller";
 import { authenticate } from "../middleware/authenticate";
 
 const router = Router();
-const upload = multer({ 
+const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 }, // 15MB limit
   fileFilter: (_req, file, cb) => {
     const allowed = new Set([
       "application/pdf",
@@ -16,7 +16,9 @@ const upload = multer({
       "image/jpg",
       "image/webp",
     ]);
-    if (allowed.has((file.mimetype || "").toLowerCase())) {
+    const mime = (file.mimetype || "").toLowerCase();
+    const extOk = /\.(pdf|png|jpe?g|webp)$/i.test(file.originalname || "");
+    if (allowed.has(mime) || (mime === "application/octet-stream" && extOk)) {
       cb(null, true);
     } else {
       cb(new Error("Unsupported file type. Only PDF, PNG, JPEG, or WEBP files are allowed."));
@@ -24,14 +26,24 @@ const upload = multer({
   }
 });
 
+const handleCalendarUpload = (req: any, res: any, next: any) => {
+  upload.single("file")(req, res, (err: any) => {
+    if (err) {
+      const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+      return res.status(status).json({ error: err.message || "Invalid calendar file upload." });
+    }
+    next();
+  });
+};
+
 router.use(authenticate);
 
 router.get("/", EventController.getEvents);
 router.post("/", EventController.createEvent);
-router.post("/ocr-import", upload.single("file"), EventController.ocrImport);
+router.post("/ocr-import", handleCalendarUpload, EventController.ocrImport);
 router.get("/import-rag/cache", CalendarRagController.getCache);
 router.delete("/import-rag/cache", CalendarRagController.clearCache);
-router.post("/import-rag", upload.single("file"), CalendarRagController.parseDocument);
+router.post("/import-rag", handleCalendarUpload, CalendarRagController.parseDocument);
 router.post("/import-rag/save", CalendarRagController.saveEvents);
 router.post("/save-wizard", EventController.saveWizard);
 router.get("/templates/holidays", EventController.getTemplateHolidays);

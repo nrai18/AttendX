@@ -100,7 +100,7 @@ export const Sidebar: React.FC = () => {
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 space-y-1">
+      <nav className="flex-1 space-y-1 overflow-y-auto min-h-0 pr-0.5">
         {visibleNavItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -113,7 +113,7 @@ export const Sidebar: React.FC = () => {
                   return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 bg-[#b7f357] text-[#111508] shadow-md";
                 }
                 if (isActive && isClassrooms) {
-                  return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 bg-neutral-900 text-white dark:bg-white dark:text-black shadow-md shadow-black/10 dark:shadow-white/10";
+                  return "preserve-dark flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 bg-neutral-900 text-white dark:bg-white dark:text-black shadow-md shadow-black/10 dark:shadow-white/10";
                 }
                 if (isActive && (isReports || isPredictive)) {
                   return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 bg-[#74313A] text-[#FDF8F5] shadow-md shadow-[#74313A]/20";
@@ -122,7 +122,7 @@ export const Sidebar: React.FC = () => {
                   return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 bg-foreground text-background shadow-md shadow-black/10 dark:shadow-white/10";
                 }
                 if (isActive && isToday) {
-                  return "flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 bg-purple-600 text-white shadow-md shadow-purple-600/20";
+                  return "preserve-dark flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 bg-purple-600 text-white shadow-md shadow-purple-600/20";
                 }
                 
                 return cn(

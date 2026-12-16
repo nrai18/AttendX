@@ -14,6 +14,8 @@ import { ChevronDown, ShieldCheck, DownloadCloud, Database, CheckCircle2, Refres
 import { RunActionButton } from "../ui/run-action-button";
 import { triggerDynamicHUD } from "../ui/dynamic-island-hud";
 import { SoundFX } from "../../utils/soundEffects";
+import { useScrollLock } from "../../hooks/useScrollLock";
+import { useBackHandlerStore } from "../../stores/backHandlerStore";
 type SyncMode = "SEND" | "RECEIVE";
 type ContextType = "FULL_EXPORT" | "TIMETABLE_CALENDAR" | "SCHEDULE_STATUS";
 type DateRangePreset = "This Week" | "Last 7 Days" | "Current Month" | "Full Semester" | "Custom Range";
@@ -29,6 +31,16 @@ export const PeerSyncModal = () => {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [reviewData, setReviewData] = useState<any>(null);
+  useScrollLock(showDatePicker);
+
+  useEffect(() => {
+    if (!showDatePicker) return;
+    const unregister = useBackHandlerStore.getState().register(() => {
+      setShowDatePicker(false);
+      return true;
+    });
+    return () => unregister();
+  }, [showDatePicker]);
 
   // Transfer config state
   const [contextType, setContextType] = useState<ContextType>("FULL_EXPORT");
@@ -223,7 +235,7 @@ export const PeerSyncModal = () => {
       triggerDynamicHUD({
         type: "sparkle",
         label: "Peer Sync Code Retrieved",
-        subtitle: `Ready to mirror schedule (${res.data?.senderName || "Peer"})`,
+        subtitle: `Ready to mirror schedule (${res.data?.sender?.name || res.data?.senderName || "Peer"})`,
       });
     } catch (error: any) {
       const isConnErr =
@@ -393,8 +405,8 @@ export const PeerSyncModal = () => {
             )}
 
             {showDatePicker && createPortal(
-              <div className="theme-nova-green fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-                <div className="bg-card dark:bg-[#0E0E12] rounded-3xl shadow-2xl border border-border max-w-[95vw] overflow-hidden">
+              <div className="theme-nova-green fixed inset-0 z-[150] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+                <div className="bg-card dark:bg-[#0E0E12] rounded-3xl shadow-2xl border border-border max-w-[95vw] max-h-[90dvh] overflow-y-auto">
                   <ScheduleDate
                     onApply={(range) => {
                       if (range.start) {
@@ -438,8 +450,12 @@ export const PeerSyncModal = () => {
           <div className="flex gap-2">
             {activeCode && (
               <button 
-                onClick={() => { clearActiveCode(); }}
-                className="bg-muted hover:bg-muted/80 text-foreground py-3 px-4 rounded-lg font-medium transition-all"
+                onClick={() => {
+                  const codeToCancel = activeCode;
+                  clearActiveCode();
+                  api.delete(`/transfer/cancel/${codeToCancel}`).catch(() => {});
+                }}
+                className="bg-muted hover:bg-muted/80 text-foreground py-3 px-4 rounded-lg font-medium transition-all cursor-pointer"
               >
                 Cancel
               </button>

@@ -30,16 +30,23 @@ function adminSessionRedisKey(userId: string, jti: string): string {
 export async function issueAdminModeToken(user: {
   id: string;
   email: string;
-}): Promise<{ token: string; jti: string; expiresInSeconds: number }> {
+}): Promise<{
+  token: string;
+  jti: string;
+  expiresInSeconds: number;
+  issuedAt: number;
+  expiresAt: number;
+}> {
   const jti = crypto.randomUUID();
-  const expiresAt = Date.now() + ADMIN_SESSION_TTL_SECONDS * 1000;
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + ADMIN_SESSION_TTL_SECONDS * 1000;
   memoryAdminSessions.set(`${user.id}:${jti}`, expiresAt);
 
   if (isRedisReady()) {
     try {
       await redisClient.set(
         adminSessionRedisKey(user.id, jti),
-        JSON.stringify({ email: user.email, issuedAt: Date.now() }),
+        JSON.stringify({ email: user.email, issuedAt }),
         "EX",
         ADMIN_SESSION_TTL_SECONDS,
       );
@@ -57,7 +64,13 @@ export async function issueAdminModeToken(user: {
     { expiresIn: ADMIN_SESSION_TTL_SECONDS },
   );
 
-  return { token, jti, expiresInSeconds: ADMIN_SESSION_TTL_SECONDS };
+  return {
+    token,
+    jti,
+    expiresInSeconds: ADMIN_SESSION_TTL_SECONDS,
+    issuedAt,
+    expiresAt,
+  };
 }
 
 export async function revokeAdminModeToken(
@@ -91,7 +104,12 @@ export async function verifyAdminModeToken(
   userId: string,
   userEmail: string,
   rawToken?: string | null,
-): Promise<{ valid: boolean; jti?: string }> {
+): Promise<{
+  valid: boolean;
+  jti?: string;
+  issuedAt?: number;
+  expiresAt?: number;
+}> {
   if (!rawToken || typeof rawToken !== "string") {
     return { valid: false };
   }
@@ -111,20 +129,34 @@ export async function verifyAdminModeToken(
       return { valid: false };
     }
 
-    const memKey = `${userId}:${decoded.jti}`;
-    const memExp = memoryAdminSessions.get(memKey);
-    if (memExp && memExp > Date.now()) {
-      return { valid: true, jti: decoded.jti };
-    }
+    const issuedAt =
+      typeof decoded.iat === "number" ? decoded.iat * 1000 : undefined;
+    const expiresAt =
+      typeof decoded.exp === "number" ? decoded.exp * 1000 : undefined;
 
+    const memKey = `${userId}:${decoded.jti}`;
     if (isRedisReady()) {
       const val = await redisClient
         .get(adminSessionRedisKey(userId, decoded.jti))
-        .catch(() => null);
-      if (val) {
-        memoryAdminSessions.set(memKey, Date.now() + 10 * 60 * 1000);
-        return { valid: true, jti: decoded.jti };
+        .catch(() => "__REDIS_ERR__");
+      if (val === "__REDIS_ERR__") {
+        const memExp = memoryAdminSessions.get(memKey);
+        if (memExp && memExp > Date.now()) {
+          return { valid: true, jti: decoded.jti, issuedAt, expiresAt };
+        }
+        return { valid: false };
       }
+      if (val) {
+        memoryAdminSessions.set(memKey, expiresAt || Date.now() + 10 * 60 * 1000);
+        return { valid: true, jti: decoded.jti, issuedAt, expiresAt };
+      }
+      memoryAdminSessions.delete(memKey);
+      return { valid: false };
+    }
+
+    const memExp = memoryAdminSessions.get(memKey);
+    if (memExp && memExp > Date.now()) {
+      return { valid: true, jti: decoded.jti, issuedAt, expiresAt };
     }
 
     return { valid: false };

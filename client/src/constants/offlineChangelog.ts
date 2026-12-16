@@ -2,6 +2,33 @@ import { Release } from "../components/settings/ChangelogModal";
 
 export const OFFLINE_CHANGELOG: Release[] = [
   {
+    version: "4.7.0",
+    date: "Dec 16, 2026",
+    sections: [
+      {
+        title: "General Improvements & Bug Fixes",
+        items: [
+          {
+            icon: "📄",
+            text: "Timetable & Calendar OCR Fixes: Added optional College Guidelines & Format Hints (with preset chips and holiday toggle) across both AI importers while preserving extracted subject titles, Sem 5+ sections, cancellation handling, Light Mode contrast, and transactional wizard saves.",
+          },
+          {
+            icon: "🔔",
+            text: "FCM & Notification Reliability: Kept valid FCM tokens intact during transient delivery errors, added 12-hour client token re-verification, clamped 4KB push payloads safely, and fixed cold-start app update & deleted-classroom notification routes.",
+          },
+          {
+            icon: "🔄",
+            text: "Peer Sync, Updater & Subject Merge Fixes: Added server-backed Peer Sync cancellation and atomic single-use claims, respected cached-APK snooze intervals, hardened Android download cancellation/path safety, and made multi-subject merges atomic (P2002/P2003-safe).",
+          },
+          {
+            icon: "🛡️",
+            text: "Security & Session Hardening: Enforced explicit CORS allowlists, synced Redis session & admin revocations, revoked sibling sessions on password change, bounded ZIP backup decompression, surfaced live 30s passcode lockout countdowns, and hardened /api/health monitoring.",
+          },
+        ],
+      },
+    ],
+  },
+  {
     version: "4.6.0",
     date: "Dec 5, 2026",
     sections: [

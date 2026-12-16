@@ -48,3 +48,15 @@ export interface DownloadProgressInfo {
   totalBytes: number;
   speedBps: number;
 }
+
+export interface CachedVersionPolicy {
+  minSupportedVersion: string;
+  latestVersion: string;
+  tag: string;
+  releaseTitle?: string;
+  changelogMarkdown?: string;
+  apkUrl?: string;
+  apkSizeMb?: number;
+  expectedSha256?: string;
+  updatedAt: number;
+}

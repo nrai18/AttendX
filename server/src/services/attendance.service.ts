@@ -116,12 +116,9 @@ export class AttendanceService {
     const subjectSlots = allSlots.filter((s: any) => !subjectId || s.subjectId === subjectId);
     if (subjectSlots.length === 0) return undefined;
 
-    const toUtcKey = (dt: Date | string) =>
-      (dt instanceof Date ? dt : new Date(dt)).toISOString().slice(0, 10);
-
     const sortedSubjectSlots = [...subjectSlots].sort((a, b) => {
-      const aUntil = a.validUntil ? toUtcKey(a.validUntil) : null;
-      const bUntil = b.validUntil ? toUtcKey(b.validUntil) : null;
+      const aUntil = a.validUntil ? AttendanceService.toDbLocalIso(a.validUntil) : null;
+      const bUntil = b.validUntil ? AttendanceService.toDbLocalIso(b.validUntil) : null;
       const aValidOnDate = !aUntil || aUntil >= dateKey;
       const bValidOnDate = !bUntil || bUntil >= dateKey;
       if (aValidOnDate !== bValidOnDate) return aValidOnDate ? -1 : 1;
@@ -129,8 +126,8 @@ export class AttendanceService {
       if (aUntil && bUntil && aUntil !== bUntil) return aUntil.localeCompare(bUntil);
       if (aUntil && !bUntil) return -1;
       if (!aUntil && bUntil) return 1;
-      const aFrom = a.validFrom ? toUtcKey(a.validFrom) : "0000-00-00";
-      const bFrom = b.validFrom ? toUtcKey(b.validFrom) : "0000-00-00";
+      const aFrom = a.validFrom ? AttendanceService.toDbLocalIso(a.validFrom) : "0000-00-00";
+      const bFrom = b.validFrom ? AttendanceService.toDbLocalIso(b.validFrom) : "0000-00-00";
       return aFrom.localeCompare(bFrom);
     });
 
@@ -138,19 +135,19 @@ export class AttendanceService {
       sortedSubjectSlots.find(
         (s: any) =>
           s.dayOfWeek === dayOfWeek &&
-          (s.validFrom ? toUtcKey(s.validFrom) : "0000-00-00") <= dateKey &&
-          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
+          (s.validFrom ? AttendanceService.toDbLocalIso(s.validFrom) : "0000-00-00") <= dateKey &&
+          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots.find(
         (s: any) =>
           s.dayOfWeek === dayOfWeek &&
-          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
+          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots.find((s: any) => s.dayOfWeek === dayOfWeek) ||
       sortedSubjectSlots.find(
         (s: any) =>
-          (s.validFrom ? toUtcKey(s.validFrom) : "0000-00-00") <= dateKey &&
-          (!s.validUntil || toUtcKey(s.validUntil) >= dateKey)
+          (s.validFrom ? AttendanceService.toDbLocalIso(s.validFrom) : "0000-00-00") <= dateKey &&
+          (!s.validUntil || AttendanceService.toDbLocalIso(s.validUntil) >= dateKey)
       ) ||
       sortedSubjectSlots[0]
     );
@@ -181,32 +178,34 @@ export class AttendanceService {
       return [];
     }
 
-      // 1. Fetch regular slots, Last Teaching Day event, overrides, and attendance records in parallel
+      // 1. Fetch regular slots, boundary events, overrides, and attendance records in parallel
       const targetDateStart = new Date(targetDate);
       targetDateStart.setHours(0, 0, 0, 0);
       const targetDateEnd = new Date(targetDate);
       targetDateEnd.setHours(23, 59, 59, 999);
-
-      const semEndDate = new Date(activeSemester.endDate);
-      semEndDate.setHours(23, 59, 59, 999);
       const targetDateKey = typeof dateStr === "string" ? dateStr.slice(0, 10) : targetDate.toISOString().slice(0, 10);
 
-      const [lastTeachingEvent, allDaySlotsRaw, rawOverrides, rawAttendanceRecords] = await Promise.all([
+      const [boundaryEvents, allDaySlotsRaw, rawOverrides, rawAttendanceRecords] = await Promise.all([
         CacheService.getOrSet(
           userId,
-          `lastTeachingEvent:${activeSemester.id}`,
+          `boundaryEvents:${activeSemester.id}`,
           () =>
-            prisma.event.findFirst({
+            prisma.event.findMany({
               where: {
                 userId,
                 OR: [
                   { semesterId: activeSemester.id },
                   { semesterId: null }
                 ],
-                title: {
-                  contains: "Last Teaching Day",
-                  mode: "insensitive"
-                }
+                AND: [
+                  {
+                    OR: [
+                      { title: { contains: "Last Teaching Day", mode: "insensitive" } },
+                      { title: { contains: "Last Working Day", mode: "insensitive" } },
+                      { title: { contains: "Commencement of Classes", mode: "insensitive" } },
+                    ],
+                  },
+                ],
               },
               orderBy: { date: "desc" }
             })
@@ -250,18 +249,26 @@ export class AttendanceService {
       const overrides = rawOverrides.filter(o => AttendanceService.toDbLocalIso(o.date) === targetDateKey);
       const attendanceRecords = rawAttendanceRecords.filter(a => AttendanceService.toDbLocalIso(a.date) === targetDateKey);
 
-      let isPastTeachingDay = false;
-      if (lastTeachingEvent) {
-        const lastTeachingDateEnd = new Date(lastTeachingEvent.endDate || lastTeachingEvent.date);
-        lastTeachingDateEnd.setHours(23, 59, 59, 999);
-        if (targetDateEnd > lastTeachingDateEnd) {
-          isPastTeachingDay = true;
-        }
-      } else if (targetDateEnd > semEndDate) {
-        isPastTeachingDay = true;
-      }
+      const lastTeachingEvent = (boundaryEvents || []).find((e: any) =>
+        /last\s*(teaching|working)\s*day/i.test(e.title || "")
+      );
+      const commencementEvent = (boundaryEvents || []).find((e: any) =>
+        /commencement\s*of\s*classes/i.test(e.title || "")
+      );
+      const semStartKey = commencementEvent
+        ? AttendanceService.toDbLocalIso(commencementEvent.date)
+        : AttendanceService.toDbLocalIso(activeSemester.startDate);
+      const semEndKey = AttendanceService.toDbLocalIso(activeSemester.endDate);
+      const lastTeachingKey = lastTeachingEvent
+        ? AttendanceService.toDbLocalIso(lastTeachingEvent.endDate || lastTeachingEvent.date)
+        : null;
 
-      const allDaySlots = isPastTeachingDay ? [] : allDaySlotsRaw;
+      const isBeforeSemester = targetDateKey < semStartKey;
+      const isPastTeachingDay = Boolean(
+        (lastTeachingKey && targetDateKey > lastTeachingKey) || targetDateKey > semEndKey
+      );
+
+      const allDaySlots = (isBeforeSemester || isPastTeachingDay) ? [] : allDaySlotsRaw;
       const nowTime = new Date();
       const isTargetToday = targetDateKey === AttendanceService.toDbLocalIso(nowTime);
 
@@ -370,7 +377,9 @@ export class AttendanceService {
     // Auto-map orphaned attendances to unmarked regular slots of the same subject
     for (const slot of agenda) {
       if (slot.type === "slot" && slot.status === null) {
-        const matchingIndex = manualAtts.findIndex(a => a.subjectId === slot.subject.id);
+        const matchingIndex = manualAtts.findIndex(
+          a => !a.overrideId && !a.timetableSlotId && a.subjectId === slot.subject.id
+        );
         if (matchingIndex !== -1) {
           const match = manualAtts[matchingIndex];
           slot.status = match.status;
@@ -418,7 +427,13 @@ export class AttendanceService {
           }
         }
 
-        const hasMatchingSchedule = sub?.timetableSlots && sub.timetableSlots.some((s: any) => s.dayOfWeek === dayOfWeek);
+        const activeMatchingSlots = !isPastTeachingDay && !isBeforeSemester && sub?.timetableSlots
+          ? AttendanceService.filterSlotsForDate(
+              sub.timetableSlots.filter((s: any) => s.dayOfWeek === dayOfWeek),
+              targetDateKey
+            )
+          : [];
+        const hasMatchingSchedule = activeMatchingSlots.length > 0;
         agenda.push({
           id: att.id,
           type: hasMatchingSchedule ? "slot" : "manual",
@@ -776,7 +791,9 @@ export class AttendanceService {
 
       let existing = existingAttendance.find(a => !handledExistingIds.has(a.id) && a.timetableSlotId === slot.id);
       if (!existing) {
-        existing = existingAttendance.find(a => !handledExistingIds.has(a.id) && a.subjectId === slot.subjectId);
+        existing = existingAttendance.find(
+          a => !handledExistingIds.has(a.id) && !a.overrideId && !a.timetableSlotId && a.subjectId === slot.subjectId
+        );
       }
       if (existing) {
         handledExistingIds.add(existing.id);
@@ -811,7 +828,9 @@ export class AttendanceService {
 
       let existing = existingAttendance.find(a => !handledExistingIds.has(a.id) && a.overrideId === override.id);
       if (!existing) {
-        existing = existingAttendance.find(a => !handledExistingIds.has(a.id) && a.subjectId === override.subjectId);
+        existing = existingAttendance.find(
+          a => !handledExistingIds.has(a.id) && !a.overrideId && !a.timetableSlotId && a.subjectId === override.subjectId
+        );
       }
       if (existing) {
         handledExistingIds.add(existing.id);
@@ -1198,22 +1217,24 @@ export class AttendanceService {
 
     let actualEndDate = new Date(subject.semester.endDate);
     const lastDay = events.find(e => e.title && (e.title.toLowerCase().includes("last teaching day") || e.title.toLowerCase().includes("last working day")));
-    if (lastDay && lastDay.date) actualEndDate = new Date(lastDay.date);
+    if (lastDay && (lastDay.endDate || lastDay.date)) actualEndDate = new Date(lastDay.endDate || lastDay.date);
 
     const missingBoundaries = !commencement || !lastDay;
 
-    if (actualEndDate < today) {
+    const ONE_DAY_MS = 86400000;
+    const todayUTC = AttendanceService.getDbDateUtc(today);
+    const actualStartUTC = AttendanceService.getDbDateUtc(actualStartDate);
+    const endUTC = AttendanceService.getDbDateUtc(actualEndDate);
+
+    if (endUTC < todayUTC) {
       return { remainingClasses: 0, maxRemainingClasses: 0, missingBoundaries, futureBreakdown: [] };
     }
 
-    const startProjection = today > actualStartDate ? today : actualStartDate;
-    const tomorrow = new Date(startProjection);
-    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const tomorrowUTC = Math.max(todayUTC + ONE_DAY_MS, actualStartUTC);
 
     // Instant short-circuit: If this subject has NO active timetable slots, NO future overrides,
     // and NO future attendance records, remainingClasses is strictly 0!
     const activeSlots = (subject.timetableSlots || []).filter((s: any) => s.validUntil === null);
-    const tomorrowUTC = Date.UTC(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth(), tomorrow.getUTCDate());
     
     // Fast O(1) single-pass maps:
     const overridesByDate = new Map<number, any[]>();
@@ -1245,19 +1266,9 @@ export class AttendanceService {
     // Use pre-computed holiday map or build on demand
     const holidayDateMap = precomputedHolidayMap || AttendanceService._buildHolidayDateMap(events);
 
-    // Active slots pre-indexed by day-of-week (0=Monday...6=Sunday)
-    const slotsByDay = [0, 0, 0, 0, 0, 0, 0];
-    for (const s of activeSlots) {
-      if (typeof s.dayOfWeek === "number" && s.dayOfWeek >= 0 && s.dayOfWeek < 7) {
-        slotsByDay[s.dayOfWeek]++;
-      }
-    }
-
     let remainingClasses = 0;
     let maxRemainingClasses = 0;
     const futureBreakdown: any[] = [];
-    const ONE_DAY_MS = 86400000;
-    const endUTC = AttendanceService.getDbDateUtc(actualEndDate);
 
     if (tomorrowUTC <= endUTC) {
       for (let dUTC = tomorrowUTC; dUTC <= endUTC; dUTC += ONE_DAY_MS) {
@@ -1269,7 +1280,11 @@ export class AttendanceService {
 
         const dObj = new Date(dUTC);
         const dbDayOfWeek = dObj.getUTCDay() === 0 ? 6 : dObj.getUTCDay() - 1;
-        const slotsOnDay = slotsByDay[dbDayOfWeek] || 0;
+        const slotsOnDay = activeSlots.filter((s: any) => {
+          if (s.dayOfWeek !== dbDayOfWeek) return false;
+          if (s.validFrom && AttendanceService.getDbDateUtc(s.validFrom) > dUTC) return false;
+          return true;
+        }).length;
 
         let extraClasses = 0;
         let cancelledClasses = 0;
@@ -1423,7 +1438,7 @@ export class AttendanceService {
           canMiss = 0;
           needAttend = effTarget < 100
             ? Math.ceil((effTarget * total - 100 * attended) / (100 - effTarget))
-            : Math.max(0, total - attended);
+            : 0;
         }
       }
 
@@ -1577,7 +1592,10 @@ export class AttendanceService {
         prisma.timetableOverride.findMany({
           where: {
             semesterId: activeSemester.id,
-            date: { gte: startDate, lte: endDate },
+            date: {
+              gte: new Date(startDate.getTime() - 24 * 3600 * 1000),
+              lte: new Date(endDate.getTime() + 24 * 3600 * 1000),
+            },
           },
           include: { subject: true },
         }),
@@ -1615,21 +1633,21 @@ export class AttendanceService {
     const lastTeachingEvent = globalEvents.find(e => 
       /last\s*(teaching|working)\s*day/i.test(e.title)
     );
-    const lastTeachingDateEnd = lastTeachingEvent 
-      ? new Date(lastTeachingEvent.endDate || lastTeachingEvent.date)
+    const commencementEvent = globalEvents.find(e =>
+      /commencement\s*of\s*classes/i.test(e.title)
+    );
+    const lastTeachingKey = lastTeachingEvent
+      ? AttendanceService.toDbLocalIso(lastTeachingEvent.endDate || lastTeachingEvent.date)
       : null;
-    if (lastTeachingDateEnd) {
-      lastTeachingDateEnd.setHours(23, 59, 59, 999);
-    }
-    const semStartDate = new Date(activeSemester.startDate);
-    semStartDate.setHours(0, 0, 0, 0);
-    const semEndDate = new Date(activeSemester.endDate);
-    semEndDate.setHours(23, 59, 59, 999);
+    const semStartKey = commencementEvent
+      ? AttendanceService.toDbLocalIso(commencementEvent.date)
+      : AttendanceService.toDbLocalIso(activeSemester.startDate);
+    const semEndKey = AttendanceService.toDbLocalIso(activeSemester.endDate);
 
     const numDays = new Date(year, m, 0).getDate();
     for (let day = 1; day <= numDays; day++) {
+      const dateKey = `${year}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       const d = new Date(year, m - 1, day);
-      const dateKey = AttendanceService.toLocalIso(d);
       const jsDayOfWeek = d.getDay();
       const dbDayOfWeek = jsDayOfWeek === 0 ? 6 : jsDayOfWeek - 1; // 0=Mon, 6=Sun
 
@@ -1684,12 +1702,10 @@ export class AttendanceService {
         }));
       }
       
-      const dStart = new Date(d);
-      dStart.setHours(0, 0, 0, 0);
-      const dEnd = new Date(d);
-      dEnd.setHours(23, 59, 59, 999);
-      const isBeforeSemester = dStart < semStartDate;
-      const isPastTeachingDay = (lastTeachingDateEnd && dEnd > lastTeachingDateEnd) || dEnd > semEndDate;
+      const isBeforeSemester = dateKey < semStartKey;
+      const isPastTeachingDay = Boolean(
+        (lastTeachingKey && dateKey > lastTeachingKey) || dateKey > semEndKey
+      );
 
       const dayMatches = regularSlots.filter((s) => s.dayOfWeek === dbDayOfWeek);
       const rawDaySlots =

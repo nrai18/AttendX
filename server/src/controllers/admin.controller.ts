@@ -5,7 +5,8 @@ import { prisma } from "../lib/prisma";
 import { redisClient } from "../lib/redis";
 import { AcademicTemplateService } from "../services/academic_template.service";
 import { EmailService } from "../services/email.service";
-import { extractAdminRequestMeta, extractGoogleDriveFileId, normalizeAdminImageUrl, PRIMARY_ADMIN_EMAIL } from "../config/admin";
+import { extractAdminRequestMeta, extractGoogleDriveFileId, isRootAdminEmail, normalizeAdminImageUrl, PRIMARY_ADMIN_EMAIL } from "../config/admin";
+import { UserService } from "../services/user.service";
 import { detectValidatedDocument } from "../utils/fileValidation";
 import { resolveEmojis } from "../utils/emoji";
 import { sanitizeErrorForLog } from "../utils/logSanitizer";
@@ -104,10 +105,17 @@ export class AdminController {
     const admin = req.adminUser!;
     const rawToken = (req.headers["x-admin-token"] as string | undefined) || undefined;
     const verification = await verifyAdminModeToken(admin.id, admin.email, rawToken);
+    const remainingSeconds =
+      verification.valid && verification.expiresAt
+        ? Math.max(0, Math.floor((verification.expiresAt - Date.now()) / 1000))
+        : 0;
     return res.status(200).json({
       eligible: true,
       adminEmail: admin.email,
       modeActive: verification.valid,
+      issuedAt: verification.valid ? verification.issuedAt ?? null : null,
+      expiresAt: verification.valid ? verification.expiresAt ?? null : null,
+      remainingSeconds,
     });
   }
 
@@ -220,6 +228,8 @@ export class AdminController {
         mode: "admin",
         adminToken: session.token,
         expiresInSeconds: session.expiresInSeconds,
+        issuedAt: session.issuedAt,
+        expiresAt: session.expiresAt,
       });
     } catch (error: any) {
       console.error("AdminController.verifyAdminOtp Error:", sanitizeErrorForLog(error).message);
@@ -360,7 +370,7 @@ export class AdminController {
   static async listUsersForAdmin(req: AdminAuthenticatedRequest, res: Response) {
     try {
       const search = String(req.query.search || "").trim();
-      const limit = Math.min(100, Math.max(10, parseInt(String(req.query.limit || "40"), 10) || 40));
+      const limit = Math.min(500, Math.max(10, parseInt(String(req.query.limit || "200"), 10) || 200));
 
       const where: any = { deletedAt: null };
       if (search) {
@@ -372,6 +382,7 @@ export class AdminController {
         ];
       }
 
+      const now = new Date();
       const users = await prisma.user.findMany({
         where,
         take: limit,
@@ -383,25 +394,60 @@ export class AdminController {
           rollNumber: true,
           department: true,
           batch: true,
+          autoTerminateMonths: true,
+          hasTakenAppTour: true,
           createdAt: true,
           refreshTokens: {
-            where: { fcmToken: { not: null }, expiresAt: { gt: new Date() } },
-            select: { id: true },
+            where: { expiresAt: { gt: now } },
+            orderBy: { lastActive: "desc" },
+            select: {
+              id: true,
+              fcmToken: true,
+              lastActive: true,
+              browser: true,
+              os: true,
+              deviceType: true,
+              location: true,
+            },
           },
         },
       });
 
       return res.status(200).json({
-        users: users.map((u) => ({
-          id: u.id,
-          name: u.name,
-          email: u.email,
-          rollNumber: u.rollNumber,
-          department: u.department,
-          batch: u.batch,
-          createdAt: u.createdAt,
-          activePushDevices: u.refreshTokens.length,
-        })),
+        users: users.map((u) => {
+          const activeFcmDevices = u.refreshTokens.filter((t) => Boolean(t.fcmToken)).length;
+          const devices = u.refreshTokens.map((t) => ({
+            id: t.id,
+            name: `${t.browser || t.deviceType || "App"} on ${t.os || "Device"}`,
+            os: t.os || null,
+            browser: t.browser || null,
+            deviceType: t.deviceType || null,
+            location:
+              t.location && t.location !== "Unknown Location" ? t.location : null,
+            hasFcm: Boolean(t.fcmToken),
+            lastActiveAt: t.lastActive,
+          }));
+          const latestToken = u.refreshTokens[0] || null;
+          const latestDevice = devices[0]?.name || null;
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            rollNumber: u.rollNumber,
+            department: u.department,
+            batch: u.batch,
+            autoTerminateMonths: u.autoTerminateMonths,
+            hasTakenAppTour: Boolean(u.hasTakenAppTour),
+            createdAt: u.createdAt,
+            activePushDevices: activeFcmDevices,
+            activeSessionsCount: u.refreshTokens.length,
+            lastActiveAt: latestToken ? latestToken.lastActive : null,
+            latestDevice,
+            latestLocation: latestToken?.location || null,
+            devices,
+            isRootAdmin: isRootAdminEmail(u.email),
+          };
+        }),
       });
     } catch (error: any) {
       console.error("AdminController.listUsersForAdmin Error:", error);
@@ -611,6 +657,8 @@ export class AdminController {
               result.excludedUsers.map((u) => u.email).slice(0, 10).join(", ") || "None",
             "Delivered Devices": `${result.successCount}/${result.targetTokenCount}`,
             "Failed Devices": result.failureCount,
+            "Unlinked Dead Tokens": result.purgedTokensCount ?? 0,
+            "Remaining Active Push Users": result.updatedPushReadyUsersCount ?? result.pushReadyUsersCount,
           },
           meta: extractAdminRequestMeta(req),
         },
@@ -625,6 +673,141 @@ export class AdminController {
     } catch (error: any) {
       console.error("AdminController.broadcastNotification Error:", error);
       res.status(500).json({ message: error?.message || "Failed to broadcast notification." });
+    }
+  }
+
+  static async deleteUserByAdmin(req: AdminAuthenticatedRequest, res: Response) {
+    try {
+      const targetUserId = String(req.params.id || "").trim();
+      if (!UUID_REGEX.test(targetUserId)) {
+        return res.status(400).json({ message: "Invalid user ID format." });
+      }
+
+      const rawReason = String(req.body?.reason || "admin").trim().toLowerCase();
+      const reason: "inactivity" | "admin" =
+        rawReason === "inactivity" ? "inactivity" : "admin";
+      const note =
+        typeof req.body?.note === "string" && req.body.note.trim()
+          ? req.body.note.trim().slice(0, 500)
+          : undefined;
+
+      const target = await prisma.user.findUnique({
+        where: { id: targetUserId },
+        select: { id: true, email: true, name: true, autoTerminateMonths: true },
+      });
+
+      if (!target) {
+        return res.status(404).json({ message: "User account not found." });
+      }
+
+      if (isRootAdminEmail(target.email) || target.id === req.adminUser?.id) {
+        return res.status(403).json({
+          message: "Root administrator accounts cannot be terminated from this console.",
+        });
+      }
+
+      const result = await UserService.deleteAccount(target.id, {
+        reason,
+        adminEmail: req.adminUser?.email || PRIMARY_ADMIN_EMAIL,
+        note,
+        throwIfMissing: true,
+      });
+
+      const admin = req.adminUser;
+      EmailService.sendAdminAuditAlertEmail(
+        admin?.email || PRIMARY_ADMIN_EMAIL,
+        admin?.name || "Admin",
+        {
+          action: "User Account Terminated",
+          summary: `Permanently deleted ${target.email} (${target.name}) and all linked database rows via Privilege Console (${reason === "inactivity" ? "Inactivity Termination Notice" : "Admin Termination Notice"}).`,
+          details: {
+            "Deleted User": target.email,
+            "User Name": target.name,
+            "Termination Reason":
+              reason === "inactivity"
+                ? `Inactivity (${EmailService.formatInactivityMonthsLabel(target.autoTerminateMonths ?? 1)})`
+                : "Administrator action",
+            ...(note ? { Note: note } : {}),
+          },
+          meta: extractAdminRequestMeta(req),
+        }
+      ).catch(() => {});
+
+      return res.status(200).json({
+        message: `Account ${target.email} permanently deleted and notification email dispatched.`,
+        deletedUserId: result?.deletedUserId || target.id,
+        email: target.email,
+        reason,
+      });
+    } catch (error: any) {
+      console.error("AdminController.deleteUserByAdmin Error:", error);
+      return res.status(500).json({
+        message: error?.message || "Failed to terminate user account.",
+      });
+    }
+  }
+
+  static async sendDemoTerminationEmails(req: AdminAuthenticatedRequest, res: Response) {
+    try {
+      const targetEmail = String(
+        req.body?.email || req.adminUser?.email || PRIMARY_ADMIN_EMAIL
+      )
+        .toLowerCase()
+        .trim();
+
+      if (!isRootAdminEmail(targetEmail)) {
+        return res.status(403).json({
+          message: "Demo termination emails can only be sent to verified Root Admin emails.",
+        });
+      }
+
+      const now = new Date();
+      const oneMonthAgo = new Date(now.getTime() - 32 * 24 * 60 * 60 * 1000);
+      const adminName = req.adminUser?.name || "Naman Rai";
+
+      const [sessionMail, accountInactivityMail, accountAdminMail] = await Promise.all([
+        EmailService.sendSessionTerminatedInactivityEmail(targetEmail, {
+          name: adminName,
+          deviceName: "AttendX Android App on Pixel 9",
+          location: "Una, Himachal Pradesh, India",
+          lastActiveAt: oneMonthAgo,
+          inactivityMonths: 1,
+          terminatedAt: now,
+          isDemo: true,
+        }),
+        EmailService.sendAccountTerminatedEmail(targetEmail, {
+          name: adminName,
+          reason: "inactivity",
+          inactivityMonths: 1,
+          lastActiveAt: oneMonthAgo,
+          terminatedAt: now,
+          isDemo: true,
+        }),
+        EmailService.sendAccountTerminatedEmail(targetEmail, {
+          name: adminName,
+          reason: "admin",
+          lastActiveAt: oneMonthAgo,
+          terminatedAt: now,
+          adminEmail: req.adminUser?.email || PRIMARY_ADMIN_EMAIL,
+          note: "Demo preview of administrator-initiated account termination notice.",
+          isDemo: true,
+        }),
+      ]);
+
+      return res.status(200).json({
+        message: `Demo termination emails sent to ${targetEmail}.`,
+        targetEmail,
+        deliveries: {
+          sessionInactivity: sessionMail,
+          accountInactivity: accountInactivityMail,
+          accountAdmin: accountAdminMail,
+        },
+      });
+    } catch (error: any) {
+      console.error("AdminController.sendDemoTerminationEmails Error:", error);
+      return res.status(500).json({
+        message: error?.message || "Failed to send demo termination emails.",
+      });
     }
   }
 

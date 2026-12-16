@@ -88,10 +88,12 @@ export const AdminModeOtpModal: React.FC<AdminModeOtpModalProps> = ({
       const res = await api.post("/admin/auth/verify-otp", { code: cleaned });
       const token = res.data?.adminToken;
       const expiresIn = Number(res.data?.expiresInSeconds || 7200);
+      const issuedAt = typeof res.data?.issuedAt === "number" ? res.data.issuedAt : null;
+      const expiresAt = typeof res.data?.expiresAt === "number" ? res.data.expiresAt : null;
       if (!token) {
         throw new Error("Missing admin session token in server response.");
       }
-      setAdminSession(token, expiresIn);
+      setAdminSession(token, expiresIn, issuedAt, expiresAt);
       triggerDynamicHUD({
         type: "success",
         title: "Admin Mode Unlocked",

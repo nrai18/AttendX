@@ -125,8 +125,13 @@ export class EventService {
       const evtTitle: string = (evt.title || evt.description || "Event").trim();
       const evtEventType: string = evt.eventType || evt.type || "";
       const rawDate = evt.date || evt.startDate;
-      const evtDate = new Date(rawDate);
+      const evtDate = rawDate ? new Date(rawDate) : new Date(NaN);
+      if (isNaN(evtDate.getTime())) {
+        continue;
+      }
       const dateKey = evtDate.toISOString().split("T")[0];
+      const parsedEndDate = evt.endDate ? new Date(evt.endDate) : null;
+      const safeEndDate = parsedEndDate && !isNaN(parsedEndDate.getTime()) ? parsedEndDate : null;
 
       let mappedType: any = "other";
       const rawType = evtEventType.toLowerCase();
@@ -173,10 +178,10 @@ export class EventService {
       // 1. Exact title duplicate check
       const exactMatch = sameDayEvents.find(e => e.title.toLowerCase().trim() === evtTitle.toLowerCase().trim());
       if (exactMatch) {
-        if (evt.endDate && (!exactMatch.endDate || new Date(evt.endDate).getTime() !== new Date(exactMatch.endDate).getTime())) {
-          exactMatch.endDate = new Date(evt.endDate);
+        if (safeEndDate && (!exactMatch.endDate || safeEndDate.getTime() !== new Date(exactMatch.endDate).getTime())) {
+          exactMatch.endDate = safeEndDate;
           updatePromises.push(
-            prisma.event.update({ where: { id: exactMatch.id }, data: { endDate: new Date(evt.endDate) } })
+            prisma.event.update({ where: { id: exactMatch.id }, data: { endDate: safeEndDate } })
           );
         }
         createdEvents.push(exactMatch);
@@ -196,7 +201,7 @@ export class EventService {
           if (!isHolidayList && matchingHoliday.isHolidayList) {
             matchingHoliday.title = evtTitle;
             matchingHoliday.eventType = mappedType;
-            matchingHoliday.endDate = evt.endDate ? new Date(evt.endDate) : matchingHoliday.endDate;
+            matchingHoliday.endDate = safeEndDate ?? matchingHoliday.endDate;
             matchingHoliday.isHolidayList = false;
             matchingHoliday.isHoliday = true;
 
@@ -229,7 +234,7 @@ export class EventService {
         description: evt.description ? String(evt.description) : null,
         eventType: mappedType,
         date: evtDate,
-        endDate: evt.endDate ? new Date(evt.endDate) : null,
+        endDate: safeEndDate,
         allDay: evt.allDay !== false,
         isHoliday,
         isHolidayList,

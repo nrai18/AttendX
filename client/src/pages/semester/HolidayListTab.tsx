@@ -12,19 +12,45 @@ export const HolidayListTab = ({ semesterId, semesterStartDate, semesterEndDate 
   const [activeSubTab, setActiveSubTab] = useState<"fixed" | "restricted">("fixed");
   const [isSyncing, setIsSyncing] = useState(false);
   
-  const defaultYear = semesterStartDate ? new Date(semesterStartDate).getFullYear() : new Date().getFullYear();
-  const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<number>(defaultYear);
-  // Always start empty — data is always loaded from the backend, never from a hardcoded fallback
-  const [fixedList, setFixedList] = useState<any[]>([]);
-  const [restrictedList, setRestrictedList] = useState<any[]>([]);
-  const [isLoadingHolidays, setIsLoadingHolidays] = useState(true);
+  const nowYear = new Date().getFullYear();
+  const parsedStartYear = semesterStartDate
+    ? new Date(semesterStartDate).getFullYear()
+    : nowYear;
+  const parsedEndYear = semesterEndDate
+    ? new Date(semesterEndDate).getFullYear()
+    : parsedStartYear;
+  const startYear = Number.isNaN(parsedStartYear) ? nowYear : parsedStartYear;
+  const endYear = Number.isNaN(parsedEndYear) ? startYear : parsedEndYear;
+  // Auto-select 2027 whenever we enter 2027 or create a semester in 2027 (never stuck on 2026)
+  const defaultYear =
+    nowYear >= startYear && nowYear <= endYear
+      ? nowYear
+      : Math.max(nowYear, startYear);
 
+  const [selectedYear, setSelectedYear] = useState<number>(defaultYear);
+  // Instant 0ms hydration from bundled 2026/2027/2028 catalog templates while server syncs silently
+  const initialTemplate = React.useMemo(
+    () => getHolidaysTemplate(defaultYear),
+    [defaultYear],
+  );
+  const [fixedList, setFixedList] = useState<any[]>(() =>
+    Array.isArray(initialTemplate.fixedHolidays) ? initialTemplate.fixedHolidays : [],
+  );
+  const [restrictedList, setRestrictedList] = useState<any[]>(() =>
+    Array.isArray(initialTemplate.restrictedHolidays) ? initialTemplate.restrictedHolidays : [],
+  );
+  const [isLoadingHolidays, setIsLoadingHolidays] = useState<boolean>(
+    () => (initialTemplate.fixedHolidays?.length || 0) === 0,
+  );
 
   const availableYears = React.useMemo(() => {
-    const years = new Set([currentYear, currentYear + 1, currentYear + 2, defaultYear]);
-    return Array.from(years).sort((a, b) => a - b);
-  }, [currentYear, defaultYear]);
+    // Once in 2027+ or when the active semester itself starts in 2027+, start year tabs from defaultYear/nowYear (excluding 2026)
+    const minYear = startYear >= 2027 || nowYear >= 2027 ? Math.max(nowYear, startYear) : Math.min(nowYear, defaultYear);
+    const years = new Set([minYear, nowYear + 1, nowYear + 2, defaultYear]);
+    return Array.from(years)
+      .filter((y) => y >= minYear && y <= 2030)
+      .sort((a, b) => a - b);
+  }, [nowYear, defaultYear, startYear]);
 
   React.useEffect(() => {
     if (defaultYear) {
@@ -34,26 +60,32 @@ export const HolidayListTab = ({ semesterId, semesterStartDate, semesterEndDate 
 
   React.useEffect(() => {
     let isMounted = true;
+    const localCatalog = getHolidaysTemplate(selectedYear);
+    const hasLocal =
+      (localCatalog.fixedHolidays?.length || 0) > 0 ||
+      (localCatalog.restrictedHolidays?.length || 0) > 0;
+    setFixedList(Array.isArray(localCatalog.fixedHolidays) ? localCatalog.fixedHolidays : []);
+    setRestrictedList(
+      Array.isArray(localCatalog.restrictedHolidays) ? localCatalog.restrictedHolidays : [],
+    );
+    setIsLoadingHolidays(!hasLocal);
+
     const loadHolidays = async () => {
       try {
-        // Clear immediately on year switch so stale data from a previous year never lingers
-        if (isMounted) {
-          setFixedList([]);
-          setRestrictedList([]);
-          setIsLoadingHolidays(true);
-        }
         const res = await api.get(`/events/templates/holidays?year=${selectedYear}`);
         if (isMounted && res.data) {
-          setFixedList(Array.isArray(res.data.fixedHolidays) ? res.data.fixedHolidays : []);
-          setRestrictedList(Array.isArray(res.data.restrictedHolidays) ? res.data.restrictedHolidays : []);
+          if (Array.isArray(res.data.fixedHolidays) && res.data.fixedHolidays.length > 0) {
+            setFixedList(res.data.fixedHolidays);
+          }
+          if (
+            Array.isArray(res.data.restrictedHolidays) &&
+            res.data.restrictedHolidays.length > 0
+          ) {
+            setRestrictedList(res.data.restrictedHolidays);
+          }
         }
       } catch (e) {
-        console.warn("Could not load backend holidays (loading offline catalog fallback):", e);
-        if (isMounted) {
-          const fallback = getHolidaysTemplate(selectedYear);
-          setFixedList(Array.isArray(fallback.fixedHolidays) ? fallback.fixedHolidays : []);
-          setRestrictedList(Array.isArray(fallback.restrictedHolidays) ? fallback.restrictedHolidays : []);
-        }
+        console.warn("Could not load backend holidays (using offline catalog):", e);
       } finally {
         if (isMounted) setIsLoadingHolidays(false);
       }

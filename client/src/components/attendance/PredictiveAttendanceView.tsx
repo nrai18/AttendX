@@ -76,13 +76,23 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
   const [hasUnsavedBounds, setHasUnsavedBounds] = useState(false);
   const [isSelectingDates, setIsSelectingDates] = useState(false);
 
+  const toIstDateOnly = (raw?: string) => {
+    if (!raw || typeof raw !== "string") return "";
+    if (!raw.includes("T")) return raw.slice(0, 10);
+    const dt = new Date(raw);
+    if (isNaN(dt.getTime())) return raw.slice(0, 10);
+    return dt.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  };
+
   useEffect(() => {
     const cachedSem = useCacheStore.getState().semester?.activeSemester;
     const effectiveStart = simulationBounds?.startDate || cachedSem?.startDate || "";
     const effectiveEnd = simulationBounds?.endDate || cachedSem?.endDate || "";
-    if (effectiveStart) setLocalStart(effectiveStart.split("T")[0]);
-    if (effectiveEnd) setLocalEnd(effectiveEnd.split("T")[0]);
+    if (effectiveStart) setLocalStart(toIstDateOnly(effectiveStart));
+    if (effectiveEnd) setLocalEnd(toIstDateOnly(effectiveEnd));
     setHasUnsavedBounds(false);
+    setSimulations({});
+    setDateOverrides({});
   }, [simulationBounds]);
 
   const handleSaveBounds = async () => {
@@ -149,14 +159,18 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
     return Array.isArray(logs) ? logs : [];
   };
 
-  const fetchAiInsights = async (force = false, overrideTarget?: number) => {
+  const aiFetchSeqRef = useRef(0);
+  const fetchAiInsights = async (force = false, overrideTarget?: number, subjectsOverride?: any[]) => {
+    const seq = ++aiFetchSeqRef.current;
     setIsAiLoading(true);
     const target = overrideTarget ?? globalTarget;
+    const subjectSnapshot = Array.isArray(subjectsOverride) ? subjectsOverride : safeSubjects;
     try {
       const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
       if (isOffline) {
         const logs = getCachedLogs();
-        const localInsights = LocalPredictiveEngine.generateInsights(logs, safeSubjects, target);
+        const localInsights = LocalPredictiveEngine.generateInsights(logs, subjectSnapshot, target);
+        if (seq !== aiFetchSeqRef.current) return;
         setAiInsights(localInsights);
         useCacheStore.getState().setCache('insights', localInsights);
         setIsAiLoading(false);
@@ -175,16 +189,20 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
       }
 
       const res = await api.get(`/attendance/insights${force || isStaleCachedInsight ? '?force=true' : ''}`);
+      if (seq !== aiFetchSeqRef.current) return;
       setAiInsights(res.data);
       useCacheStore.getState().setCache('insights', res.data);
     } catch (e) {
+      if (seq !== aiFetchSeqRef.current) return;
       console.warn("[PredictiveAttendance] Generating deep offline forecast via LocalPredictiveEngine:", e);
       const logs = getCachedLogs();
-      const localInsights = LocalPredictiveEngine.generateInsights(logs, safeSubjects, target);
+      const localInsights = LocalPredictiveEngine.generateInsights(logs, subjectSnapshot, target);
       setAiInsights(localInsights);
       useCacheStore.getState().setCache('insights', localInsights);
     } finally {
-      setIsAiLoading(false);
+      if (seq === aiFetchSeqRef.current) {
+        setIsAiLoading(false);
+      }
     }
   };
 
@@ -217,8 +235,8 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
         }
         setIsSelectingDates(false);
         if (hasUnsavedBounds && simulationBounds) {
-          setLocalStart(simulationBounds.hasCommencement ? simulationBounds.startDate.split("T")[0] : "");
-          setLocalEnd(simulationBounds.hasLastDay ? simulationBounds.endDate.split("T")[0] : "");
+          setLocalStart(simulationBounds.hasCommencement ? toIstDateOnly(simulationBounds.startDate) : "");
+          setLocalEnd(simulationBounds.hasLastDay ? toIstDateOnly(simulationBounds.endDate) : "");
           setHasUnsavedBounds(false);
         }
         return true;
@@ -239,8 +257,8 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
 
     if (sub.attendance) {
       sub.attendance.forEach((log: any) => {
-        const dt = new Date(log.date);
-        const dateKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        const dateKey = toIstDateOnly(String(log.date || ""));
+        const dt = new Date(`${dateKey}T00:00:00.000Z`);
         loggedCountByDate[dateKey] = (loggedCountByDate[dateKey] || 0) + 1;
         loggedItems.push({
           date: dt.toISOString(),
@@ -256,7 +274,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
     futureItems = futureItems
       .map((fItem) => {
         const dt = new Date(fItem.date);
-        const fKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        const fKey = !isNaN(dt.getTime()) ? dt.toISOString().slice(0, 10) : String(fItem.date || "").slice(0, 10);
         const loggedForDay = loggedCountByDate[fKey] || 0;
         if (loggedForDay <= 0) return fItem;
         const origCount = Number(fItem.count ?? 1);
@@ -292,14 +310,13 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
         sub.targetAttendance != null ? Number(sub.targetAttendance) : newTarget;
       const att = Number(sub.attended) || 0;
       const tot = Number(sub.total) || 0;
-      const pct = tot > 0 ? (att / tot) * 100 : 0;
       const canMiss =
-        pct >= effectiveTarget && effectiveTarget > 0
-          ? Math.floor((att - (effectiveTarget / 100) * tot) / (effectiveTarget / 100))
+        tot > 0 && effectiveTarget > 0 && 100 * att >= effectiveTarget * tot
+          ? Math.max(0, Math.floor((100 * att - effectiveTarget * tot) / effectiveTarget))
           : 0;
       const needAttend =
-        pct < effectiveTarget && effectiveTarget < 100
-          ? Math.ceil(((effectiveTarget / 100) * tot - att) / (1 - effectiveTarget / 100))
+        100 * att < effectiveTarget * tot && effectiveTarget < 100
+          ? Math.max(0, Math.ceil((effectiveTarget * tot - 100 * att) / (100 - effectiveTarget)))
           : 0;
       return {
         ...sub,
@@ -342,9 +359,8 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
       const res = await api.patch("/users/me", { targetAttendance: newTarget });
       if (!res?.data?._queued && typeof navigator !== 'undefined' && navigator.onLine) {
         await useAttendanceStore.getState().fetchStats(true);
-        await fetchAiInsights(true, newTarget);
+        await fetchAiInsights(true, newTarget, useAttendanceStore.getState().subjects);
       }
-      window.dispatchEvent(new CustomEvent("attendance-updated"));
     } catch (err: any) {
       console.error("[PredictiveAttendance] Failed to update target attendance:", err);
       toast.error(err?.response?.data?.message || "Failed to update target attendance.");
@@ -375,7 +391,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
     }));
   };
 
-  if (isLoading && subjects.length === 0) {
+  if (isLoading && safeSubjects.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-20 animate-in fade-in zoom-in duration-500">
         <div className="w-16 h-16 rounded-[16px] bg-amber-500/10 border-2 border-amber-500/20 shadow-sm flex items-center justify-center text-amber-500 mb-2">
@@ -386,7 +402,7 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
     );
   }
 
-  if (!hasActiveSemester && subjects.length === 0) {
+  if (!hasActiveSemester && safeSubjects.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4 my-12">
         <div className="w-16 h-16 rounded-[16px] bg-slate-900/10 dark:bg-slate-800/40 border-2 border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-center text-slate-500 mb-2">
@@ -758,8 +774,8 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
             {safeSubjects.map((sub: any) => {
               const subTarget = sub.target ?? globalTarget;
               const remaining = sub.remainingClasses || 0;
-              const maxRemaining = sub.maxRemainingClasses || remaining;
-              const defaultOff = maxRemaining - remaining;
+              const maxRemaining = Math.max(remaining, sub.maxRemainingClasses || remaining);
+              const defaultOff = Math.max(0, maxRemaining - remaining);
 
               let simAddAttend = remaining;
               let simAddMiss = 0;
@@ -786,9 +802,9 @@ export const PredictiveAttendanceView: React.FC<PredictiveAttendanceViewProps> =
                   else if (status === "OFF") simAddOff += item.count;
                 });
               } else if (simulations[sub.id]) {
-                simAddAttend = simulations[sub.id].addAttend;
-                simAddMiss = simulations[sub.id].addMiss;
-                simAddOff = simulations[sub.id].addOff;
+                simAddAttend = Math.min(maxRemaining, Math.max(0, simulations[sub.id].addAttend));
+                simAddMiss = Math.min(maxRemaining - simAddAttend, Math.max(0, simulations[sub.id].addMiss));
+                simAddOff = Math.max(0, maxRemaining - simAddAttend - simAddMiss);
               }
 
               const simAttended = sub.attended + simAddAttend;

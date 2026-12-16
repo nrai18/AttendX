@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useScrollLock } from "../../hooks/useScrollLock";
+import { useBackHandlerStore } from "../../stores/backHandlerStore";
 import { APP_TOUR_STEPS, useTourStore } from "../../stores/tourStore";
 import { shareAttendXApp } from "../../utils/shareApp";
 import { motion, AnimatePresence } from "framer-motion";
@@ -655,6 +656,18 @@ export const FloatingChatbot: React.FC = () => {
     isHandsFreeProcessingRef.current = false;
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const unregister = useBackHandlerStore.getState().register(() => {
+      stopHandsFreeMode();
+      NativeVoiceService.stopSpeaking();
+      NativeVoiceService.stopListening();
+      setIsOpen(false);
+      return true;
+    });
+    return () => unregister();
+  }, [isOpen]);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1278,7 +1291,6 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
           const freqData = { type: capFreq, subValue };
           useCacheStore.getState().setReminderFrequency(freqData);
           NotificationService.scheduleAcademicUpdates(freqData);
-          const subLabel = subValue ? ` (${subValue})` : '';
           // Confirmed via AI chat message
         } else if (action.type === 'SWITCH_THEME') {
           const theme = action.payload.theme || 'system';
@@ -1621,8 +1633,8 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
             transition={{ type: "spring", damping: 22, stiffness: 280 }}
             className={`chatbot-window fixed z-50 flex flex-col bg-white dark:bg-[#0c0d0e] border border-slate-200/90 dark:border-white/15 shadow-2xl shadow-black/25 overflow-hidden text-foreground ${
               isExpanded
-                ? "bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[680px] h-[calc(88dvh-env(safe-area-inset-top,0px))] max-h-[780px] rounded-none"
-                : "bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-20 right-4 sm:right-6 w-[calc(100vw-2rem)] sm:w-[440px] h-[calc(76dvh-env(safe-area-inset-bottom,0px))] max-h-[620px] rounded-none"
+                ? "bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[680px] h-[min(780px,calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)))] rounded-none"
+                : "bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-20 right-4 sm:right-6 w-[calc(100vw-2rem)] sm:w-[440px] h-[min(620px,calc(100dvh-7.5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)))] rounded-none"
             }`}
           >
             {/* Header with Solid Opaque Top Bar */}
@@ -1728,7 +1740,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
                         // User Message: Light pink theme with max contrast text
                         <div className={`max-w-[85%] rounded-none rounded-tr-xs px-4 py-2.5 text-[13px] font-medium shadow-sm ${getChatBubbleClasses()}`}>
                           <FormattedChatMessage content={msg.content} isUser={true} />
-                          <div className="text-right text-[9px] mt-1 font-mono opacity-70 mix-blend-multiply">{msg.timestamp}</div>
+                          <div className="text-right text-[9px] mt-1 font-mono opacity-75">{msg.timestamp}</div>
                         </div>
                       ) : (
                         // Assistant Message: Crisp elevated card with soft border & citation badges
@@ -1860,7 +1872,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
                                         }
                                       }}
                                       disabled={msg.isExecutingAction}
-                                      className={`px-3 py-1.5 text-white rounded-lg text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer ${
+                                      className={`preserve-dark px-3 py-1.5 text-white rounded-lg text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer ${
                                         msg.isExecutingAction ? "bg-rose-500/50 cursor-not-allowed" : "bg-rose-600 hover:bg-rose-700"
                                       }`}
                                     >
@@ -1998,7 +2010,7 @@ const handleSendMessage = async (textToSend?: string, inputMethod?: 'text' | 'vo
                     <button
                       type="button"
                       onClick={() => stopHandsFreeMode()}
-                      className="bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-semibold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
+                      className="preserve-dark bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-semibold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
                       <span>Stop</span>

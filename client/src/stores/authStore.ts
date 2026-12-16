@@ -3,7 +3,7 @@ import { capacitorStorage } from "./capacitorStorage";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { Preferences } from "@capacitor/preferences";
 import { Capacitor } from "@capacitor/core";
-import { api, clearInFlightGetRequests } from "../lib/api";
+import { api, clearInFlightGetRequests, resetRefreshState } from "../lib/api";
 
 export interface User {
   id: string;
@@ -14,7 +14,7 @@ export interface User {
   role: "student" | "cr" | "admin" | "superadmin";
   department?: string;
   batch?: string;
-  autoTerminateMonths?: number;
+  autoTerminateMonths?: number | null;
   targetAttendance: number;
   theme?: "light" | "dark";
   gender?: string;
@@ -64,8 +64,18 @@ export const useAuthStore = create<AuthState>()(
 
       setAuth: (user, accessToken, refreshToken) => {
         const prevUserId = get().user?.id;
+        let persistedLastUserId: string | null = null;
+        try {
+          persistedLastUserId = localStorage.getItem('attendx_last_user_id');
+        } catch {}
+        const priorUserId = prevUserId || persistedLastUserId;
+        const switchedAccount = Boolean(priorUserId && user?.id && priorUserId !== user.id);
+
         authEpoch += 1;
+        const epochAtLogin = authEpoch;
         clearInFlightGetRequests();
+        resetRefreshState();
+
         set(() => ({
           user,
           accessToken,
@@ -73,43 +83,79 @@ export const useAuthStore = create<AuthState>()(
           isAuthenticated: true,
           isLoading: false,
         }));
-        if (!prevUserId || (user?.id && prevUserId !== user.id)) {
+
+        if (user?.id) {
+          try {
+            localStorage.setItem('attendx_last_user_id', user.id);
+          } catch {}
+        }
+
+        if (!prevUserId || switchedAccount) {
           import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
-        import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
-        }
-        if (prevUserId && user?.id && prevUserId !== user.id) {
           import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
-          import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()).catch(() => {});
-          import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache(true)).catch(() => {});
-          import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
-          import('../services/NotificationService').then(({ NotificationService }) => NotificationService.resetSessionState?.()).catch(() => {});
         }
+
+        if (switchedAccount) {
+          try {
+            const stalePrefixes = [
+              'attendx_wrap_',
+              'attendx_dismissed_transition_',
+              'attendx_dismissed_nudge_',
+              'attendx_seen_banners_v1',
+              'attendx_pending_banner_dismiss_v1',
+            ];
+            Object.keys(localStorage).forEach((k) => {
+              if (
+                k === 'attendx_cached_linked_devices' ||
+                k === 'attendx_stored_documents_cache' ||
+                stalePrefixes.some((p) => k.startsWith(p))
+              ) {
+                localStorage.removeItem(k);
+              }
+            });
+            sessionStorage.removeItem('attendx_live_coords');
+            sessionStorage.removeItem('attendx_settings_scroll');
+          } catch {}
+        }
+
+        const cleanupPromise = switchedAccount
+          ? Promise.allSettled([
+              import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()),
+              import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()),
+              import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache(false)),
+              import('./attendanceStore').then(({ useAttendanceStore }) => useAttendanceStore.getState().resetAttendanceStore()),
+              import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()),
+              import('../services/NotificationService').then(({ NotificationService }) => NotificationService.resetSessionState?.()),
+            ])
+          : Promise.resolve();
+
         // Sync the FCM push token acquired during app boot to this authenticated session.
-        // This is the fix for the "broadcast doesn't arrive after login" bug:
-        // PushNotifications.register() fires on startup (before login), saves token to localStorage,
-        // but the PATCH /users/me call fails because the user isn't authenticated yet.
-        // Now that we are authenticated, we retry that sync immediately.
         try {
           localStorage.setItem('attendx_has_logged_in_before', 'true');
           localStorage.removeItem('attendx_synced_fcm_token');
         } catch {}
-        import('./attendanceStore').then(({ useAttendanceStore }) => {
-          useAttendanceStore.getState().invalidateInFlightStats();
-          useAttendanceStore.getState().fetchStats(true);
-        }).catch(() => {});
-        import('../services/NotificationService').then(({ NotificationService }) => {
-          NotificationService.syncFcmToken().catch(() => {});
-        });
-        if (user?.id && user?.avatarUrl) {
-          import('../utils/avatarCache').then(({ ensureLocalAvatarDataUrl }) => {
-            ensureLocalAvatarDataUrl(user.id, user.avatarUrl).catch(() => {});
+
+        cleanupPromise.then(() => {
+          if (getAuthEpoch() !== epochAtLogin) return;
+          import('./attendanceStore').then(({ useAttendanceStore }) => {
+            useAttendanceStore.getState().invalidateInFlightStats();
+            useAttendanceStore.getState().fetchStats(true);
           }).catch(() => {});
-        }
+          import('../services/NotificationService').then(({ NotificationService }) => {
+            NotificationService.syncFcmToken().catch(() => {});
+          }).catch(() => {});
+          if (user?.id && user?.avatarUrl) {
+            import('../utils/avatarCache').then(({ ensureLocalAvatarDataUrl }) => {
+              ensureLocalAvatarDataUrl(user.id, user.avatarUrl).catch(() => {});
+            }).catch(() => {});
+          }
+        });
       },
 
       logout: async (skipBackendCall = false, options?: { redirectTo?: string }) => {
         authEpoch += 1;
         clearInFlightGetRequests();
+        resetRefreshState();
         const epochAtLogout = authEpoch;
         const wasAuthenticated = get().isAuthenticated;
         const currentRefreshToken = get().refreshToken;
@@ -140,16 +186,20 @@ export const useAuthStore = create<AuthState>()(
           ]).catch(() => {});
         }
 
-        import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()).catch(() => {});
-        import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache()).catch(() => {});
-        import('./notificationStore').then(({ useNotificationStore }) => useNotificationStore.getState().resetConfig()).catch(() => {});
-        import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()).catch(() => {});
-        import('./appLockStore').then(({ useAppLockStore }) => useAppLockStore.getState().disablePasscode()).catch(() => {});
-        import('./tourStore').then(({ useTourStore }) => useTourStore.setState({ isEntryOpen: false, isTourActive: false, stepIndex: 0 })).catch(() => {});
-        import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()).catch(() => {});
-        import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()).catch(() => {});
-        import('../utils/avatarCache').then(({ clearCachedAvatars }) => clearCachedAvatars()).catch(() => {});
-        import('../utils/nativeGoogleAuth').then(({ signOutGoogleNative }) => signOutGoogleNative()).catch(() => {});
+        await Promise.allSettled([
+          import('./offlineStore').then(({ useOfflineStore }) => useOfflineStore.getState().clearQueue()),
+          import('./cacheStore').then(({ useCacheStore }) => useCacheStore.getState().clearCache(false)),
+          import('./notificationStore').then(({ useNotificationStore }) => useNotificationStore.getState().resetConfig()),
+          import('./assignmentStore').then(({ useAssignmentStore }) => useAssignmentStore.getState().resetAssignments()),
+          import('./appLockStore').then(({ useAppLockStore }) => useAppLockStore.getState().disablePasscode()),
+          import('./tourStore').then(({ useTourStore }) => useTourStore.setState({ isEntryOpen: false, isTourActive: false, stepIndex: 0 })),
+          import('./overlayQueueStore').then(({ useOverlayQueueStore }) => useOverlayQueueStore.getState().resetQueue()),
+          import('./adminStore').then(({ useAdminStore }) => useAdminStore.getState().clearAdminLocal()),
+          import('../utils/avatarCache').then(({ clearCachedAvatars }) => clearCachedAvatars()),
+          import('../utils/nativeGoogleAuth').then(({ signOutGoogleNative }) => signOutGoogleNative()),
+        ]);
+        if (getAuthEpoch() !== epochAtLogout) return;
+
         if (wasAuthenticated) {
           import('../utils/soundEffects').then(({ SoundFX }) => SoundFX.playLogoutChimeSound()).catch(() => {});
         }
@@ -196,12 +246,16 @@ export const useAuthStore = create<AuthState>()(
         } catch {
           keysToRemove.forEach((k) => localStorage.removeItem(k));
         }
+
+        if (getAuthEpoch() !== epochAtLogout) return;
         await Promise.allSettled([
           ...keysToRemove.map((k) => Preferences.remove({ key: k }).catch(() => {})),
           import('./attendanceStore')
             .then(({ useAttendanceStore }) => useAttendanceStore.getState().resetAttendanceStore())
             .catch(() => {}),
         ]);
+        if (getAuthEpoch() !== epochAtLogout) return;
+
         try {
           sessionStorage.removeItem('attendx_settings_scroll');
           sessionStorage.removeItem('attendx_live_coords');

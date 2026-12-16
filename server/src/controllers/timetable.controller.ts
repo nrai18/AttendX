@@ -291,13 +291,17 @@ export class TimetableController {
       if (header.startsWith("25504446")) verifiedMime = "application/pdf";
       else if (header.startsWith("89504E47")) verifiedMime = "image/png";
       else if (header.startsWith("FFD8FF")) verifiedMime = "image/jpeg";
+      else if (header === "52494646" && file.buffer.subarray(8, 12).toString("ascii") === "WEBP") {
+        verifiedMime = "image/webp";
+      }
       
       if (!verifiedMime) {
-        return res.status(400).json({ error: "Invalid file type. Only PDF, PNG, and JPEG are allowed." });
+        return res.status(400).json({ error: "Invalid file type. Only PDF, PNG, JPEG, and WEBP are allowed." });
       }
 
       const fileName = file.originalname || "timetable.pdf";
-      const ocrResult = await TimetableService.processOcrImage(file.buffer, verifiedMime, fileName, semesterId, userId);
+      const customGuidelines = typeof req.body.customGuidelines === "string" ? req.body.customGuidelines : undefined;
+      const ocrResult = await TimetableService.processOcrImage(file.buffer, verifiedMime, fileName, semesterId, userId, customGuidelines);
       
       // Store document
       try {
@@ -323,11 +327,12 @@ const mappedSchedules: any = {};
                     let name = slot.name || slot.subjectName || "";
                     
                     if (code.includes("/")) code = code.split("/")[0].trim();
-                    if (name.includes("/")) name = "";
+                    name = String(name).trim();
                     if (name.toUpperCase() === code.toUpperCase()) name = "";
                     
                     let slotType = (slot.type || slot.slotType || "lecture").toLowerCase();
                     if (slotType === "theory" || slotType === "l" || slotType === "(l)") slotType = "lecture";
+                    if (slotType === "t" || slotType === "(t)" || slotType === "tutorial") slotType = "tutorial";
                     if (slotType === "practical" || slotType === "lab" || slotType === "p" || slotType === "(p)") slotType = "practical";
 
                     const startTime = normalizeTimeString(slot.startTime, "09:00");
@@ -379,9 +384,14 @@ const mappedSchedules: any = {};
                 
                 rawSlots = mergedSlots;
                 
-                // If semester >= 5, wipe out sections completely because they don't exist.
-                // Any '3ITA1' found by AI is actually a lab group, not a section.
-                if (semNumber >= 5) {
+                // Only collapse accidental lab-batch tags as sections on sem >= 5 when no explicit sections/custom section rules apply
+                const distinctShortSections = new Set(
+                  rawSlots
+                    .map((slot: any) => String(slot.section || "").trim().toUpperCase())
+                    .filter((sec: string) => sec && sec !== "ALL" && sec.length <= 12 && !/^\d+[A-Z]+\d+$/.test(sec)),
+                );
+                const guidelinesMentionSection = /\bsection\b/i.test(customGuidelines || "");
+                if (semNumber >= 5 && !guidelinesMentionSection && distinctShortSections.size < 2) {
                     rawSlots.forEach((slot: any) => {
                         slot.section = "ALL";
                     });
@@ -414,7 +424,8 @@ const mappedSchedules: any = {};
 
     } catch (error: any) {
       console.error("OCR Import Error:", error);
-      res.status(500).json({ error: "Failed to process timetable file" });
+      const status = String(error?.message || "").includes("Forbidden") ? 403 : 500;
+      res.status(status).json({ error: error?.message || "Failed to process timetable file" });
     }
   }
 

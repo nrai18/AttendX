@@ -30,6 +30,11 @@ import { SoundFX } from "../../utils/soundEffects";
 import { triggerDynamicHUD } from "../../components/ui/dynamic-island-hud";
 import { confirmDeleteToast } from "../../components/ui/confirm-delete-toast";
 
+const getLocalIsoDate = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 interface Subject {
   id: string;
   name: string;
@@ -130,7 +135,7 @@ export const TimetablePage = () => {
 
   // Extra Class Form State
   const [isAddingExtra, setIsAddingExtra] = useState(false);
-  const [extraDate, setExtraDate] = useState(new Date().toISOString().split("T")[0]);
+  const [extraDate, setExtraDate] = useState(getLocalIsoDate());
   const [extraSubjectId, setExtraSubjectId] = useState("");
 
   // OCR Upload State
@@ -141,6 +146,7 @@ export const TimetablePage = () => {
   useScrollLock(isOcrModalOpen);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [customGuidelines, setCustomGuidelines] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const jsonImportRef = useRef<HTMLInputElement>(null);
 
@@ -189,7 +195,7 @@ export const TimetablePage = () => {
   // Wizard & Semester State
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [wizardPayload, setWizardPayload] = useState<any>(null);
-  const [uploadStartDate, setUploadStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [uploadStartDate, setUploadStartDate] = useState<string>(getLocalIsoDate());
   const [isCreateSemesterOpen, setIsCreateSemesterOpen] = useState(false);
 
   // Clear All Timetable Modal State & Toast
@@ -382,22 +388,24 @@ export const TimetablePage = () => {
       const rawSubjects = Array.isArray(subjRes?.data) ? subjRes.data : (subjRes?.data?.subjects || []);
       const activeSubjects = rawSubjects.filter((s: any) => s.semesterId === semester.id);
       
-      if (activeSubjects.length > 0) setSubjects(activeSubjects);
+      setSubjects(activeSubjects);
 
-      const rawSlotsList = Array.isArray(slotsRes?.data) ? slotsRes.data : [];
+      const hasSlotsResponse = Array.isArray(slotsRes?.data);
+      const rawSlotsList = hasSlotsResponse ? slotsRes.data : [];
       const normalizedSlots = rawSlotsList.map((slot: any) => ({
         ...slot,
         startTime: normalizeTimeString(slot.startTime, "09:00"),
         endTime: normalizeTimeString(slot.endTime, "10:00")
       }));
 
-      // Never overwrite populated local slots with an empty response during a background refresh
-      setSlots((prev) => (normalizedSlots.length > 0 || prev.length === 0 ? normalizedSlots : prev));
+      // Preserve existing local slots only when the slots endpoint did not return an array
+      setSlots((prev) => (hasSlotsResponse ? normalizedSlots : prev));
       
+      const cachedSlots = hasSlotsResponse ? normalizedSlots : (useCacheStore.getState().timetable?.slots || []);
       setCache('timetable', {
         activeSemester: semester,
         subjects: activeSubjects,
-        slots: normalizedSlots.length > 0 ? normalizedSlots : slots
+        slots: cachedSlots
       });
       
       fetchStats();
@@ -659,18 +667,19 @@ export const TimetablePage = () => {
           return h * 60 + m;
         };
         const formatMins = (m: number) => {
-          const h = Math.floor(m / 60);
-          const min = m % 60;
+          const wrapped = ((m % 1440) + 1440) % 1440;
+          const h = Math.floor(wrapped / 60);
+          const min = wrapped % 60;
           return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
         };
 
         const startA = parseMins(activeSlot.startTime);
         const endA = parseMins(activeSlot.endTime);
-        const durA = endA - startA;
+        const durA = endA > startA ? endA - startA : 50;
 
         const startB = parseMins(overSlot.startTime);
         const endB = parseMins(overSlot.endTime);
-        const durB = endB - startB;
+        const durB = endB > startB ? endB - startB : 50;
 
         const sameDay = activeSlot.dayOfWeek === overSlot.dayOfWeek;
         const isAdjacentAB = sameDay && endA === startB;
@@ -1081,7 +1090,7 @@ export const TimetablePage = () => {
     }
   };
 
-  const handleOcrUpload = async () => {
+  const handleOcrUpload = async (signal?: AbortSignal) => {
     if (!selectedImage || !activeSemester) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       toast.error("Internet connection required for AI OCR timetable extraction.");
@@ -1091,13 +1100,16 @@ export const TimetablePage = () => {
     setIsUploading(true);
     const formData = new FormData();
     formData.append("file", selectedImage);
-    formData.append("image", selectedImage);
     formData.append("semesterId", activeSemester.id);
+    if (customGuidelines.trim()) {
+      formData.append("customGuidelines", customGuidelines.trim().slice(0, 800));
+    }
     
     try {
       const res = await api.post("/timetable/ocr-import", formData, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 120000,
+        signal,
       });
       
       if (res.data.status === "needs_setup") {
@@ -1132,9 +1144,12 @@ export const TimetablePage = () => {
         window.dispatchEvent(new Event("attendance-updated"));
         playRainEntrance("Timetable Imported Successfully!", normalizedSlots);
       }
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.name === "CanceledError" || error?.code === "ERR_CANCELED") {
+        return;
+      }
       console.error("OCR Import failed:", error);
-      toast.error("Failed to import timetable. Please try again.");
+      toast.error(error?.response?.data?.error || "Failed to import timetable. Please try again.");
     } finally {
       setIsUploading(false);
       setSelectedImage(null);
@@ -1144,6 +1159,7 @@ export const TimetablePage = () => {
 
   const handleGenerateTimetable = async (selections: any) => {
     if (!activeSemester || !wizardPayload) return;
+    const previousSlots = slots;
     
     // 1. Instantly dismiss wizard modal for zero-latency tactile feedback
     setIsWizardOpen(false);
@@ -1251,6 +1267,7 @@ export const TimetablePage = () => {
       })();
     } catch (error) {
       console.error("Failed to generate timetable:", error);
+      setSlots(previousSlots);
       toast.error("Failed to persist timetable changes to server.");
     }
   };
@@ -1382,7 +1399,7 @@ export const TimetablePage = () => {
               
               <button
                 onClick={() => setIsOcrModalOpen(true)}
-                className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md transition-all cursor-pointer"
+                className="preserve-dark flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md transition-all cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>OCR Import</span>
@@ -1476,7 +1493,7 @@ export const TimetablePage = () => {
                 )}
                 <input 
                   type="file" 
-                  accept="image/*,.pdf,application/pdf" 
+                  accept="image/png,image/jpeg,image/webp,.pdf,application/pdf" 
                   className="hidden" 
                   ref={fileInputRef}
                   onChange={handleImageSelect}
@@ -1512,6 +1529,49 @@ export const TimetablePage = () => {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Adaptive College Guidelines / Format Hints */}
+              <div className="space-y-2 rounded-2xl border border-border/70 bg-muted/25 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-500" />
+                    College Guidelines & Format Hints (Optional)
+                  </label>
+                  <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+                    {customGuidelines.length}/800
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={800}
+                  disabled={isUploading}
+                  value={customGuidelines}
+                  onChange={(e) => setCustomGuidelines(e.target.value)}
+                  placeholder="Optional: Note updated period durations, new elective codes, section rules for higher sems, or lab batch labels..."
+                  className="w-full rounded-xl border border-input bg-background/70 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-none disabled:opacity-50"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    "55-min periods / new bell schedule",
+                    "Higher semester has Sections A & B",
+                    "Read full course titles from legend",
+                  ].map((hint) => (
+                    <button
+                      key={hint}
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() =>
+                        setCustomGuidelines((prev) =>
+                          prev.includes(hint) ? prev : prev ? `${prev}; ${hint}` : hint
+                        )
+                      }
+                      className="text-[10px] font-semibold px-2 py-1 rounded-lg bg-background border border-border hover:border-blue-500/40 text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      + {hint}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Live Multi-Stage AI Timetable Extraction Telemetry Panel */}

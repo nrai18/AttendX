@@ -205,6 +205,9 @@ export const SemesterHubPage = () => {
     }
   }, [routeTab, searchParams]);
   const [currentDate, setCurrentDate] = useState(new Date());
+  const currentDateRef = useRef(currentDate);
+  currentDateRef.current = currentDate;
+  const fetchSeqRef = useRef(0);
   const cachedData = useCacheStore((state) => state.semester);
   const setCache = useCacheStore((state) => state.setCache);
   const user = useAuthStore((state) => state.user);
@@ -384,6 +387,7 @@ export const SemesterHubPage = () => {
   }, [activeTab, events.length, highlightedEventId, crumblingEventId]);
 
   const fetchData = async () => {
+    const mySeq = ++fetchSeqRef.current;
     // If device is offline, resolve cached data immediately and stop loading
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const cache = useCacheStore.getState().semester;
@@ -421,6 +425,7 @@ export const SemesterHubPage = () => {
           : Promise.resolve(null),
         api.get("/semesters/transition-status").catch(() => null),
       ]);
+      if (mySeq !== fetchSeqRef.current) return;
       if (trStatusRes?.data?.hasActiveSemester) {
         setTransitionStatus(trStatusRes.data);
       }
@@ -434,6 +439,7 @@ export const SemesterHubPage = () => {
           parallelEventsRes && knownSemId === semRes.data.id
             ? parallelEventsRes
             : await api.get(`/events?semesterId=${semRes.data.id}`);
+        if (mySeq !== fetchSeqRef.current) return;
         fetchedEvents = normalizeEventsList(eventsRes.data).filter(
           (e) => !dyingSingleIdsRef.current.has(e.id),
         );
@@ -477,7 +483,7 @@ export const SemesterHubPage = () => {
       return;
     }
     try {
-      const monthStr = format(currentDate, "yyyy-MM");
+      const monthStr = format(currentDateRef.current, "yyyy-MM");
       const res = await api.get(`/attendance/calendar?month=${monthStr}${force ? "&force=true" : ""}`);
       const d = typeof res.data === 'string' ? { days: [], insights: [], events: [], isComplete: false, completionPercentage: 0, requiredClassesToTarget: 0, canBunk: false } : res.data;
       setCalendarData(d);
@@ -536,7 +542,8 @@ export const SemesterHubPage = () => {
     try {
       setIsUploading(true);
       const res = await api.post("/events/ocr-import", formData, {
-        headers: { "Content-Type": "multipart/form-data" }
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 120000,
       });
       
       if (res.data.status === "needs_setup") {
@@ -744,7 +751,8 @@ export const SemesterHubPage = () => {
       }));
 
       try {
-        const res = await api.post(`/events/clear?target=all&semesterId=${activeSemester?.id || ''}`);
+        const semQuery = activeSemester?.id ? `&semesterId=${activeSemester.id}` : "";
+        const res = await api.post(`/events/clear?target=all${semQuery}`);
         const isQueued = Boolean(res.data?._queued);
         if (!isQueued) {
           useCacheStore.getState().setCache("calendar", null);
@@ -810,7 +818,11 @@ export const SemesterHubPage = () => {
     });
 
     // Immediately evict from caches, store, and pending queue at 0ms while keeping 4.0s visual exit
-    const nextWithoutDeleted = events.filter((item) => item.id !== event.id);
+    const cachedSemesterEvents = useCacheStore.getState().semester?.events;
+    const baseEvents = Array.isArray(cachedSemesterEvents) ? cachedSemesterEvents : events;
+    const nextWithoutDeleted = baseEvents.filter(
+      (item: any) => item.id !== event.id && !dyingSingleIdsRef.current.has(item.id),
+    );
     setCache("semester", {
       ...useCacheStore.getState().semester,
       activeSemester,
@@ -1111,18 +1123,22 @@ export const SemesterHubPage = () => {
     }
   };
 
-  // Calendar Grid Generation
-  const monthStart = startOfMonth(currentDate);
-  const monthEnd = endOfMonth(monthStart);
-  const startDate = startOfWeek(monthStart, { weekStartsOn: 1 });
-  const endDate = endOfWeek(monthEnd, { weekStartsOn: 1 });
-
-  const calendarDays = [];
-  let day = startDate;
-  while (day <= endDate) {
-    calendarDays.push(day);
-    day = addDays(day, 1);
-  }
+  // Calendar Grid Generation (memoized so switching tabs or filters never rebuilds 42 cells needlessly)
+  const monthKey = `${currentDate.getFullYear()}-${currentDate.getMonth()}`;
+  const calendarDays = React.useMemo(() => {
+    const mStart = startOfMonth(currentDate);
+    const mEnd = endOfMonth(mStart);
+    const sDate = startOfWeek(mStart, { weekStartsOn: 1 });
+    const eDate = endOfWeek(mEnd, { weekStartsOn: 1 });
+    const days: Date[] = [];
+    let d = sDate;
+    while (d <= eDate) {
+      days.push(d);
+      d = addDays(d, 1);
+    }
+    return days;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthKey]);
 
 
   const today = startOfDay(new Date());

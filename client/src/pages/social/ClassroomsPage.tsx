@@ -83,13 +83,22 @@ export const ClassroomsPage = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [whooshingHubIds, setWhooshingHubIds] = useState<string[]>([]);
+  const whooshingHubIdsRef = useRef<string[]>([]);
   const [newlyCreatedHubId, setNewlyCreatedHubId] = useState<string | null>(null);
+
+  const mergeWithWhooshing = (nextList: Classroom[], currentList: Classroom[]): Classroom[] => {
+    const activeWhoosh = whooshingHubIdsRef.current;
+    if (activeWhoosh.length === 0) return nextList;
+    const nextIds = new Set(nextList.map((c) => c.id));
+    const retained = currentList.filter((c) => activeWhoosh.includes(c.id) && !nextIds.has(c.id));
+    return retained.length > 0 ? [...nextList, ...retained] : nextList;
+  };
 
   const fetchClassrooms = async (silent = false) => {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       const fallback = useCacheStore.getState().classrooms;
       if (Array.isArray(fallback)) {
-        setClassrooms(fallback);
+        setClassrooms((prev) => mergeWithWhooshing(fallback, prev));
       }
       setIsLoading(false);
       return;
@@ -103,7 +112,7 @@ export const ClassroomsPage = () => {
         skipToast: silent,
       });
       const list = Array.isArray(res.data) ? res.data : [];
-      setClassrooms(list);
+      setClassrooms((prev) => mergeWithWhooshing(list, prev));
       useCacheStore.getState().cacheClassrooms(list);
     } catch (error) {
       console.error("Failed to fetch classrooms:", error);
@@ -132,8 +141,9 @@ export const ClassroomsPage = () => {
     const unsubCache = useCacheStore.subscribe((state) => {
       if (Array.isArray(state.classrooms)) {
         setClassrooms((prev) => {
-          if (JSON.stringify(prev) !== JSON.stringify(state.classrooms)) {
-            return state.classrooms as Classroom[];
+          const next = mergeWithWhooshing(state.classrooms as Classroom[], prev);
+          if (JSON.stringify(prev) !== JSON.stringify(next)) {
+            return next;
           }
           return prev;
         });
@@ -407,7 +417,10 @@ export const ClassroomsPage = () => {
       hapticHeavy();
 
       // 2. Whoosh trajectory on the card
-      setWhooshingHubIds(prev => [...prev, classroomId]);
+      if (!whooshingHubIdsRef.current.includes(classroomId)) {
+        whooshingHubIdsRef.current = [...whooshingHubIdsRef.current, classroomId];
+      }
+      setWhooshingHubIds(prev => (prev.includes(classroomId) ? prev : [...prev, classroomId]));
       setDeleteConfirmClassroom(null);
 
       // 3. Fire API immediately & sync cacheStore so reloading/offline state never loses deletion
@@ -437,6 +450,7 @@ export const ClassroomsPage = () => {
 
       // 5. Commit UI removal after full 1.25s whoosh flight completes
       setTimeout(async () => {
+        whooshingHubIdsRef.current = whooshingHubIdsRef.current.filter((id) => id !== classroomId);
         setClassrooms(prev => prev.filter(c => c.id !== classroomId));
         setWhooshingHubIds(prev => prev.filter(id => id !== classroomId));
         try {
@@ -464,7 +478,10 @@ export const ClassroomsPage = () => {
       hapticMedium();
 
       // 2. Whoosh trajectory on the card
-      setWhooshingHubIds(prev => [...prev, classroomId]);
+      if (!whooshingHubIdsRef.current.includes(classroomId)) {
+        whooshingHubIdsRef.current = [...whooshingHubIdsRef.current, classroomId];
+      }
+      setWhooshingHubIds(prev => (prev.includes(classroomId) ? prev : [...prev, classroomId]));
 
       setIsSubmitting(true);
       const nextCached = (useCacheStore.getState().classrooms || classrooms).filter((c) => c.id !== classroomId);
@@ -492,6 +509,7 @@ export const ClassroomsPage = () => {
 
       // 4. Commit UI removal after full 1.25s whoosh flight completes
       setTimeout(async () => {
+        whooshingHubIdsRef.current = whooshingHubIdsRef.current.filter((id) => id !== classroomId);
         setClassrooms(prev => prev.filter(c => c.id !== classroomId));
         setWhooshingHubIds(prev => prev.filter(id => id !== classroomId));
         try {

@@ -167,12 +167,16 @@ export class SemesterService {
     }
 
     if (wipeAttendance) {
-      await this.wipeSemesterRelations(semester.id, userId);
-
-      // Wipes the semester record cleanly after leaf-to-root cleanup
-      const deletedSemester = await prisma.semester.delete({
-        where: { id: semester.id },
-      });
+      const deletedSemester = await prisma.$transaction(
+        async (tx) => {
+          await this.wipeSemesterRelations(semester.id, userId, tx);
+          // Wipes the semester record cleanly after leaf-to-root cleanup
+          return tx.semester.delete({
+            where: { id: semester.id },
+          });
+        },
+        { timeout: 15000 }
+      );
       await Promise.all([
         CacheService.del(userId, "onboarding:status"),
         CacheService.del(userId, "semesters:active"),
@@ -180,51 +184,56 @@ export class SemesterService {
       ]);
       return deletedSemester;
     } else {
-      // Detach attendance and overrides before removing slots while retaining historical attendance
-      const [slots, overrides] = await Promise.all([
-        prisma.timetableSlot.findMany({
-          where: { semesterId: semester.id },
-          select: { id: true },
-        }),
-        prisma.timetableOverride.findMany({
-          where: { semesterId: semester.id },
-          select: { id: true },
-        }),
-      ]);
-      const slotIds = slots.map((s) => s.id);
-      const overrideIds = overrides.map((o) => o.id);
+      const updatedSemester = await prisma.$transaction(
+        async (tx) => {
+          // Detach attendance and overrides before removing slots while retaining historical attendance
+          const [slots, overrides] = await Promise.all([
+            tx.timetableSlot.findMany({
+              where: { semesterId: semester.id },
+              select: { id: true },
+            }),
+            tx.timetableOverride.findMany({
+              where: { semesterId: semester.id },
+              select: { id: true },
+            }),
+          ]);
+          const slotIds = slots.map((s) => s.id);
+          const overrideIds = overrides.map((o) => o.id);
 
-      const detachOps: Promise<any>[] = [];
-      if (slotIds.length > 0) {
-        detachOps.push(
-          prisma.attendance.updateMany({
-            where: { userId, timetableSlotId: { in: slotIds } },
-            data: { timetableSlotId: null },
-          })
-        );
-      }
-      if (overrideIds.length > 0) {
-        detachOps.push(
-          prisma.attendance.updateMany({
-            where: { userId, overrideId: { in: overrideIds } },
-            data: { overrideId: null },
-          })
-        );
-      }
-      if (detachOps.length > 0) {
-        await Promise.all(detachOps);
-      }
+          const detachOps: Promise<any>[] = [];
+          if (slotIds.length > 0) {
+            detachOps.push(
+              tx.attendance.updateMany({
+                where: { userId, timetableSlotId: { in: slotIds } },
+                data: { timetableSlotId: null },
+              })
+            );
+          }
+          if (overrideIds.length > 0) {
+            detachOps.push(
+              tx.attendance.updateMany({
+                where: { userId, overrideId: { in: overrideIds } },
+                data: { overrideId: null },
+              })
+            );
+          }
+          if (detachOps.length > 0) {
+            await Promise.all(detachOps);
+          }
 
-      await prisma.timetableOverride.deleteMany({
-        where: { semesterId: semester.id },
-      });
-      await prisma.timetableSlot.deleteMany({
-        where: { semesterId: semester.id },
-      });
-      const updatedSemester = await prisma.semester.update({
-        where: { id: semester.id },
-        data: { isActive: false },
-      });
+          await tx.timetableOverride.deleteMany({
+            where: { semesterId: semester.id },
+          });
+          await tx.timetableSlot.deleteMany({
+            where: { semesterId: semester.id },
+          });
+          return tx.semester.update({
+            where: { id: semester.id },
+            data: { isActive: false },
+          });
+        },
+        { timeout: 15000 }
+      );
       await Promise.all([
         CacheService.del(userId, "onboarding:status"),
         CacheService.del(userId, "semesters:active"),
@@ -534,19 +543,23 @@ export class SemesterService {
       { timeout: 15000 }
     );
 
-    // 3. Auto-sync calendar and holidays asynchronously / non-blocking so the transition completes sub-second
+    // 3. Auto-sync calendar and holidays reliably before returning so newly transitioned semesters open populated
+    let syncedCount = 0;
     if (data.autoSyncCalendar !== false || data.autoSyncHolidays !== false) {
-      AcademicTemplateService.syncToSemester({
-        userId,
-        semesterId: newSemester.id,
-        syncHolidayList: data.autoSyncHolidays !== false,
-        syncAcademicCalendar: data.autoSyncCalendar !== false,
-        semesterNumber: data.semesterNumber,
-        year: new Date(data.startDate).getUTCFullYear(),
-        rewriteExisting: true,
-      }).catch((err) => {
-        console.error("[SemesterService] Auto-sync failed in background during transition:", err);
-      });
+      try {
+        const syncRes: any = await AcademicTemplateService.syncToSemester({
+          userId,
+          semesterId: newSemester.id,
+          syncHolidayList: data.autoSyncHolidays !== false,
+          syncAcademicCalendar: data.autoSyncCalendar !== false,
+          semesterNumber: data.semesterNumber,
+          year: new Date(data.startDate).getUTCFullYear(),
+          rewriteExisting: true,
+        });
+        syncedCount = Number(syncRes?.createdCount ?? syncRes?.syncedCount ?? 0) || 0;
+      } catch (err) {
+        console.error("[SemesterService] Auto-sync warning during transition:", err);
+      }
     }
 
     await CacheService.invalidateUser(userId);
@@ -554,7 +567,7 @@ export class SemesterService {
       success: true,
       message: "Successfully transitioned to next semester",
       semester: newSemester,
-      syncedCount: 0
+      syncedCount,
     };
   }
 

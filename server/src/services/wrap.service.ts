@@ -250,7 +250,8 @@ export class WrapService {
   }
 
   static async getWrapSummary(userId: string, semesterId?: string) {
-    const cacheKey = `semester:wrap:v4:${semesterId || "active"}`;
+    const todayIsoKey = getTodayIstIso();
+    const cacheKey = `semester:wrap:v4:${semesterId || "active"}:${todayIsoKey}`;
     return CacheService.getOrSet(userId, cacheKey, async () => {
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -795,9 +796,9 @@ export class WrapService {
 
       const signature = crypto
         .createHash("sha1")
-        .update(`${semester.id}:${logs.length}:${attendedTotal}:${absent}:${remainingClassesForecast}:${unmarkedSlotsCount}:${extraMissed}:${remarksTape[0]?.text || ""}:v2`)
+        .update(`${semester.id}:${logs.length}:${attendedTotal}:${absent}:${remainingClassesForecast}:${unmarkedSlotsCount}:${extraMissed}:${remarksTape[0]?.text || ""}:v4`)
         .digest("hex")
-        .slice(0, 12);
+        .slice(0, 12) + ":v4";
 
       const snapshot = {
         user: {
@@ -886,7 +887,22 @@ export class WrapService {
   }
 
   static async generateAiCopy(userId: string, providedSnapshot?: any): Promise<WrapAiCopy> {
-    const bundle = providedSnapshot ? { snapshot: providedSnapshot, localCopy: this.buildDeterministicCopy(providedSnapshot) } : await this.getWrapSummary(userId);
+    const hasValidProvidedSnapshot = Boolean(
+      providedSnapshot &&
+        typeof providedSnapshot === "object" &&
+        providedSnapshot.semester &&
+        providedSnapshot.totals &&
+        providedSnapshot.forecast &&
+        providedSnapshot.calendarPatterns &&
+        Array.isArray(providedSnapshot.months) &&
+        Array.isArray(providedSnapshot.subjectsRanked) &&
+        providedSnapshot.missingPatterns &&
+        providedSnapshot.upcomingHorizon &&
+        Array.isArray(providedSnapshot.remarksTape)
+    );
+    const bundle = hasValidProvidedSnapshot
+      ? { snapshot: providedSnapshot, localCopy: this.buildDeterministicCopy(providedSnapshot) }
+      : await this.getWrapSummary(userId);
     if (!bundle) {
       throw new Error("No active semester data available.");
     }

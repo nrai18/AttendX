@@ -34,6 +34,7 @@ const syncChannel =
 
 let syncWatchdogTimer: any = null;
 let isFlushingMutex = false;
+let activeFlushSeq = 0;
 
 // Cross-tab distributed flush lease so two open tabs never replay the same queued mutation simultaneously
 const TAB_INSTANCE_ID =
@@ -170,17 +171,22 @@ export const useOfflineStore = create<OfflineState>()(
         set({ queue: [], isSyncing: false });
       },
       flushQueue: async () => {
+        const authSnap = useAuthStore.getState();
+        if (!authSnap._hasHydrated || !authSnap.isAuthenticated) return;
         const { queue, isSyncing, dequeue } = get();
         if (isSyncing || isFlushingMutex || queue.length === 0) return;
         if (!tryAcquireCrossTabFlushLock()) return;
         isFlushingMutex = true;
+        const myFlushSeq = ++activeFlushSeq;
         set({ isSyncing: true });
 
         // Safety watchdog: Automatically release lock if sync stalls beyond 45s
         clearTimeout(syncWatchdogTimer);
         syncWatchdogTimer = setTimeout(() => {
+          if (myFlushSeq !== activeFlushSeq) return;
           if (useOfflineStore.getState().isSyncing || isFlushingMutex) {
             console.warn("[offlineStore] Sync deadlock watchdog triggered - releasing lock");
+            activeFlushSeq += 1;
             isFlushingMutex = false;
             releaseCrossTabFlushLock();
             useOfflineStore.setState({ isSyncing: false });
@@ -298,6 +304,9 @@ export const useOfflineStore = create<OfflineState>()(
 
           // Process compacted queue in sequential order
           for (const req of compactedQueue) {
+            if (myFlushSeq !== activeFlushSeq || getAuthEpoch() !== startAuthEpoch) {
+              break;
+            }
             // Skip if another tab or concurrent action already dequeued this item
             if (!useOfflineStore.getState().queue.some((q) => q.id === req.id)) {
               continue;
@@ -356,17 +365,19 @@ export const useOfflineStore = create<OfflineState>()(
                 { payload: resolvedData, tempId: req.tempId },
               );
 
-              const freshToken = useAuthStore.getState().accessToken;
+              const sanitizedHeaders: Record<string, any> = { ...(req.headers || {}) };
+              delete sanitizedHeaders.Authorization;
+              delete sanitizedHeaders.authorization;
+
               const res = await api.request({
                 method: req.method,
                 url: resolvedUrl,
                 data: resolvedData,
                 timeout: 8000,
                 headers: {
-                  ...req.headers,
+                  ...sanitizedHeaders,
                   "X-Offline-Retry": "true",
                   "X-Idempotency-Key": req.id,
-                  ...(freshToken ? { Authorization: `Bearer ${freshToken}` } : {}),
                 },
               });
 
@@ -404,12 +415,15 @@ export const useOfflineStore = create<OfflineState>()(
                 (Array.isArray(resData?.events) && resData.events[0]?.id) ||
                 resData?.data?.id;
 
+              const harvestedPairs: Array<[string, string]> = [];
               if (realId && typeof realId === "string") {
                 if (req.tempId && req.tempId !== realId) {
                   idMap.set(req.tempId, realId);
+                  harvestedPairs.push([req.tempId, realId]);
                 }
                 if (req.data?.tempId && req.data.tempId !== realId) {
                   idMap.set(req.data.tempId, realId);
+                  harvestedPairs.push([req.data.tempId, realId]);
                 }
                 if (
                   req.data?.id &&
@@ -418,6 +432,7 @@ export const useOfflineStore = create<OfflineState>()(
                   req.data.id !== realId
                 ) {
                   idMap.set(req.data.id, realId);
+                  harvestedPairs.push([req.data.id, realId]);
                 }
               }
               if (
@@ -428,7 +443,51 @@ export const useOfflineStore = create<OfflineState>()(
                   const evId = resData.events[idx]?.id;
                   if (typeof cid === "string" && typeof evId === "string" && cid !== evId) {
                     idMap.set(cid, evId);
+                    harvestedPairs.push([cid, evId]);
                   }
+                });
+              }
+
+              // Persist tempId -> realId substitutions into remaining queued items so mid-batch failures never orphan dependents
+              if (harvestedPairs.length > 0) {
+                set((state) => {
+                  const nextQueue = state.queue.map((item) => {
+                    let nextUrl = item.url;
+                    let nextData = item.data;
+                    let nextTempId = item.tempId;
+                    let mutated = false;
+                    for (const [tId, rId] of harvestedPairs) {
+                      if (nextUrl.includes(tId)) {
+                        nextUrl = nextUrl.split(tId).join(rId);
+                        mutated = true;
+                      }
+                      if (nextTempId === tId) {
+                        nextTempId = rId;
+                        mutated = true;
+                      }
+                    }
+                    if (nextData) {
+                      try {
+                        let s = JSON.stringify(nextData);
+                        let dataChanged = false;
+                        for (const [tId, rId] of harvestedPairs) {
+                          if (s.includes(tId)) {
+                            s = s.split(tId).join(rId);
+                            dataChanged = true;
+                          }
+                        }
+                        if (dataChanged) {
+                          nextData = JSON.parse(s);
+                          mutated = true;
+                        }
+                      } catch {}
+                    }
+                    return mutated
+                      ? { ...item, url: nextUrl, data: nextData, tempId: nextTempId }
+                      : item;
+                  });
+                  broadcastQueueUpdate(nextQueue);
+                  return { queue: nextQueue };
                 });
               }
             } catch (err: any) {
@@ -610,10 +669,12 @@ export const useOfflineStore = create<OfflineState>()(
             window.dispatchEvent(new Event("semester-updated"));
           }
         } finally {
-          isFlushingMutex = false;
-          releaseCrossTabFlushLock();
-          clearTimeout(syncWatchdogTimer);
-          set({ isSyncing: false });
+          if (myFlushSeq === activeFlushSeq) {
+            isFlushingMutex = false;
+            releaseCrossTabFlushLock();
+            clearTimeout(syncWatchdogTimer);
+            set({ isSyncing: false });
+          }
           try { console.groupEnd(); } catch {}
         }
       },
@@ -713,6 +774,8 @@ if (typeof window !== "undefined") {
   // Periodic auto-sync heartbeat whenever mutations are pending
   setInterval(() => {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    const authSnap = useAuthStore.getState();
+    if (!authSnap._hasHydrated || !authSnap.isAuthenticated) return;
     const state = useOfflineStore.getState();
     if (state.queue.length > 0 && !state.isSyncing) {
       const head = state.queue[0];

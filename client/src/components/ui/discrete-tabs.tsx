@@ -53,19 +53,20 @@ export const DiscreteTabs: FC<DiscreteTabsProps> = ({ tabs, onTabChange, default
           >
             <motion.div
               layout="position"
-              transition={{ type: "spring", stiffness: 210, damping: 18, mass: 1 }}
+              transition={{ type: "spring", stiffness: 440, damping: 32, mass: 0.55 }}
               className={`relative flex h-16 ${isActive ? "w-auto pr-3" : "w-full"} items-center justify-center`}
             >
               {isActive && (
                 <motion.div
                   layoutId="activeBg"
                   className="absolute inset-0 rounded-full bg-card border border-border shadow-md"
-                  transition={{ type: "spring", stiffness: 220, damping: 26 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 34, mass: 0.55 }}
                 />
               )}
               <div className="relative z-10 flex items-center gap-1 pr-3 cursor-pointer">
                 <motion.div
-                  animate={{ scale: isActive ? 1.08 : 1 }}
+                  animate={{ scale: isActive ? 1.06 : 1 }}
+                  transition={{ duration: 0.14 }}
                   className={`flex h-14 w-14 items-center justify-center rounded-full transition-colors ${
                     isActive ? tab.activeColor : "bg-muted/40 text-muted-foreground hover:bg-muted/80 hover:text-foreground"
                   }`}
@@ -74,6 +75,7 @@ export const DiscreteTabs: FC<DiscreteTabsProps> = ({ tabs, onTabChange, default
                 </motion.div>
                 <motion.span
                   animate={{ width: isActive ? "auto" : 0, opacity: isActive ? 1 : 0 }}
+                  transition={{ duration: 0.14, ease: "easeOut" }}
                   className={`relative overflow-hidden whitespace-nowrap text-xl font-semibold ${
                     isActive ? tab.activeColor : "text-foreground"
                   }`}

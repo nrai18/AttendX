@@ -77,6 +77,12 @@ public class WidgetPlugin extends Plugin {
             if (call.hasOption("today_holiday_title")) {
                 editor.putString("today_holiday_title", call.getString("today_holiday_title"));
             }
+            if (call.hasOption("today_holiday_emoji")) {
+                editor.putString("today_holiday_emoji", call.getString("today_holiday_emoji"));
+            }
+            if (call.hasOption("today_holiday_subtitle")) {
+                editor.putString("today_holiday_subtitle", call.getString("today_holiday_subtitle"));
+            }
 
             // Next class specific options
             if (call.hasOption("next_room")) {
@@ -175,9 +181,14 @@ public class WidgetPlugin extends Plugin {
     public void getBufferedAnnouncements(PluginCall call) {
         try {
             Context context = getContext();
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String raw = prefs.getString("attendx_fcm_buffered_announcements", "[]");
-            JSONArray arr = new JSONArray(raw);
+            JSONArray arr;
+            synchronized (WidgetActionReceiver.MUTATION_LOCK) {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String raw = prefs.getString("attendx_fcm_buffered_announcements", "[]");
+                arr = new JSONArray(raw);
+                // Clear buffer atomically under lock to prevent dropping concurrent background FCM writes
+                prefs.edit().remove("attendx_fcm_buffered_announcements").apply();
+            }
 
             JSArray resultArr = new JSArray();
             for (int i = 0; i < arr.length(); i++) {
@@ -185,9 +196,6 @@ public class WidgetPlugin extends Plugin {
                 JSObject item = JSObject.fromJSONObject(obj);
                 resultArr.put(item);
             }
-
-            // Clear buffer once retrieved to avoid duplicate reprocessing
-            prefs.edit().remove("attendx_fcm_buffered_announcements").apply();
 
             JSObject res = new JSObject();
             res.put("announcements", resultArr);

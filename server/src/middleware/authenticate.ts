@@ -1,5 +1,10 @@
 import { Request, Response, NextFunction, RequestHandler } from "express";
 import { verifyAccessToken } from "../utils/jwt";
+import { redisClient } from "../lib/redis";
+
+function isRedisReady(): boolean {
+  return redisClient.status === "ready" || redisClient.status === "connect";
+}
 
 export type AuthenticatedRequest = Request & {
   user?: {
@@ -43,17 +48,27 @@ function pruneSessionCaches(now = Date.now()) {
   }
 }
 
+const revocationGen = new Map<string, number>();
+
 export function clearSessionRevocation(sessionId: string) {
   revokedSessions.delete(sessionId);
+  if (isRedisReady()) {
+    redisClient.del(`session:revoked:${sessionId}`).catch(() => {});
+  }
 }
 
 export function invalidateSessionCache(sessionId?: string, userId?: string, keepSessionId?: string) {
   const now = Date.now();
   const revokedUntil = now + REVOKED_SESSION_TTL_MS;
+  const ttlSec = Math.ceil(REVOKED_SESSION_TTL_MS / 1000);
   if (sessionId) {
     validSessions.delete(sessionId);
     sessionPromises.delete(sessionId);
     revokedSessions.set(sessionId, revokedUntil);
+    revocationGen.set(sessionId, (revocationGen.get(sessionId) || 0) + 1);
+    if (isRedisReady()) {
+      redisClient.set(`session:revoked:${sessionId}`, "1", "EX", ttlSec).catch(() => {});
+    }
   }
   if (userId) {
     for (const [sid, entry] of validSessions.entries()) {
@@ -61,6 +76,10 @@ export function invalidateSessionCache(sessionId?: string, userId?: string, keep
         validSessions.delete(sid);
         sessionPromises.delete(sid);
         revokedSessions.set(sid, revokedUntil);
+        revocationGen.set(sid, (revocationGen.get(sid) || 0) + 1);
+        if (isRedisReady()) {
+          redisClient.set(`session:revoked:${sid}`, "1", "EX", ttlSec).catch(() => {});
+        }
       }
     }
   }
@@ -72,6 +91,7 @@ const revalidateSessionInBackground = (sid: string): Promise<boolean> => {
   if (existing) return existing;
 
   const { prisma } = require("../lib/prisma");
+  const startGen = revocationGen.get(sid) || 0;
   const checkPromise = (async () => {
     try {
       const session = await prisma.refreshToken.findUnique({
@@ -79,6 +99,9 @@ const revalidateSessionInBackground = (sid: string): Promise<boolean> => {
         select: { id: true, userId: true },
       });
       const now = Date.now();
+      if ((revocationGen.get(sid) || 0) !== startGen) {
+        return false;
+      }
       if (!session) {
         validSessions.delete(sid);
         revokedSessions.set(sid, now + REVOKED_SESSION_TTL_MS);
@@ -110,8 +133,6 @@ export const authenticate: RequestHandler = async (req, res, next) => {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       token = authHeader.split(" ")[1];
-    } else if (req.query.token && typeof req.query.token === "string") {
-      token = req.query.token;
     }
 
     if (!token) {
@@ -133,6 +154,14 @@ export const authenticate: RequestHandler = async (req, res, next) => {
           return res.status(401).json({ message: "Session has been revoked" });
         }
         revokedSessions.delete(sid);
+      }
+      if (isRedisReady()) {
+        const redisRevoked = await redisClient.get(`session:revoked:${sid}`).catch(() => null);
+        if (redisRevoked) {
+          validSessions.delete(sid);
+          revokedSessions.set(sid, Date.now() + REVOKED_SESSION_TTL_MS);
+          return res.status(401).json({ message: "Session has been revoked" });
+        }
       }
       const cached = validSessions.get(sid);
       if (cached) {

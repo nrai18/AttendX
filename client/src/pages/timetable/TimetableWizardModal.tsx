@@ -4,6 +4,7 @@ import { Loader2, Wand2, BookOpen, FlaskConical, Sparkles, X, ChevronRight, Chev
 import { COURSE_CURRICULUM, resolveSubjectName, BRANCH_NAMES } from "../../utils/subjectDictionary";
 import { formatTimeRange, normalizeTimeString } from "../../utils/timeUtils";
 import { SoundFX } from "../../utils/soundEffects";
+import { useScrollLock } from "../../hooks/useScrollLock";
 
 interface WizardProps {
   isOpen: boolean;
@@ -20,6 +21,7 @@ export interface WizardElectiveOption {
 }
 
 export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, onGenerate, setupPayload }) => {
+  useScrollLock(isOpen);
   const [step, setStep] = useState<number>(1);
   const [selectedBranch, setSelectedBranch] = useState<string>("");
   const [selectedSemester, setSelectedSemester] = useState<number>(1);
@@ -235,24 +237,36 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
       }
     }
 
-    return allSlots.filter((slot: any) => {
-      if (hasSections && slot.section && slot.section !== "ALL" && selectedSection && selectedSection !== "ALL" && slot.section !== selectedSection) {
-        return false;
-      }
-      if (!isGroupMatch(slot.group, selectedLabGroup)) {
-        return false;
-      }
-
-      const cleanCode = (slot.code || "").replace(/\s*\([LPT]\)/gi, "").trim().toUpperCase();
-      const isElective = slot.isProgramElective || slot.isMinorElective || slot.isElective || electiveCodesSet.has(cleanCode);
-
-      if (isElectiveSem && isElective) {
-        if (!selectedElectives.map((c) => c.toUpperCase()).includes(cleanCode)) {
+    return allSlots
+      .filter((slot: any) => {
+        if (hasSections && slot.section && slot.section !== "ALL" && selectedSection && selectedSection !== "ALL" && slot.section !== selectedSection) {
           return false;
         }
-      }
-      return true;
-    });
+        if (!isGroupMatch(slot.group, selectedLabGroup)) {
+          return false;
+        }
+
+        const cleanCode = (slot.code || "").replace(/\s*\([LPT]\)/gi, "").trim().toUpperCase();
+        const isElective = slot.isProgramElective || slot.isMinorElective || slot.isElective || electiveCodesSet.has(cleanCode);
+
+        if (isElectiveSem && isElective) {
+          if (!selectedElectives.map((c) => c.toUpperCase()).includes(cleanCode)) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((slot: any) => {
+        const sTime = normalizeTimeString(slot.startTime, "09:00");
+        let eTime = normalizeTimeString(slot.endTime, "10:00");
+        const isLab = String(slot.type || slot.slotType || "").toLowerCase().includes("pract");
+        if (isLab) {
+          if (sTime === "14:00" && eTime === "14:50") eTime = "15:40";
+          else if (sTime === "11:00" && eTime === "11:50") eTime = "12:40";
+          else if (sTime === "09:00" && eTime === "09:50") eTime = "10:40";
+        }
+        return { ...slot, startTime: sTime, endTime: eTime };
+      });
   }, [currentSchedule, setupPayload, selectedSection, hasSections, selectedLabGroup, isElectiveSem, selectedElectives, allElectives]);
 
   // Elective Selection Toggles
@@ -417,7 +431,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
                     onClick={() => setTermType("odd")}
                     className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
                       termType === "odd"
-                        ? "bg-amber-500 text-white shadow-md shadow-amber-500/20"
+                        ? "preserve-dark bg-amber-500 text-white shadow-md shadow-amber-500/20"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -429,7 +443,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
                     onClick={() => setTermType("even")}
                     className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
                       termType === "even"
-                        ? "bg-purple-600 text-white shadow-md shadow-purple-600/20"
+                        ? "preserve-dark bg-purple-600 text-white shadow-md shadow-purple-600/20"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -791,7 +805,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
               <button
                 type="button"
                 onClick={handleNextStep}
-                className="flex items-center gap-1 sm:gap-1.5 px-4 sm:px-6 py-2 sm:py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs sm:text-sm hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20 cursor-pointer"
+                className="preserve-dark flex items-center gap-1 sm:gap-1.5 px-4 sm:px-6 py-2 sm:py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs sm:text-sm hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20 cursor-pointer"
               >
                 <span>Next Step</span>
                 <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -801,7 +815,7 @@ export const TimetableWizardModal: React.FC<WizardProps> = ({ isOpen, onClose, o
                 type="button"
                 onClick={handleSubmit}
                 disabled={isGenerating}
-                className="flex items-center gap-1.5 sm:gap-2 px-4 sm:px-8 py-2 sm:py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs sm:text-sm hover:bg-blue-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-md shadow-blue-500/20 cursor-pointer"
+                className="preserve-dark flex items-center gap-1.5 sm:gap-2 px-4 sm:px-8 py-2 sm:py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs sm:text-sm hover:bg-blue-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-md shadow-blue-500/20 cursor-pointer"
               >
                 {isGenerating ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Sparkles className="w-4 h-4 shrink-0" />}
                 <span className="truncate">Confirm & Sync</span>

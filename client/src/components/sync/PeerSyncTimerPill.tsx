@@ -10,6 +10,9 @@ import { SoundFX } from "../../utils/soundEffects";
 
 const HIDDEN_ROUTES = new Set([
   "/settings/peer-sync",
+  "/wrap",
+  "/replay",
+  "/whats-new",
   "/",
   "/login",
   "/signup",
@@ -44,10 +47,21 @@ export const PeerSyncTimerPill: React.FC = () => {
   // Prevent duplicate "Synced!" animation/HUD when both FCM and status polling fire
   const syncedHandledRef = useRef<string | null>(null);
   const syncedClearTimerRef = useRef<number | null>(null);
+  const activeCodeRef = useRef<string | null>(activeCode);
+
+  useEffect(() => {
+    activeCodeRef.current = activeCode;
+    if (syncedClearTimerRef.current) {
+      window.clearTimeout(syncedClearTimerRef.current);
+      syncedClearTimerRef.current = null;
+    }
+    setSyncedInfo(null);
+  }, [activeCode]);
 
   const handleSyncCompleted = (retrieverName?: string | null) => {
-    if (!activeCode || syncedHandledRef.current === activeCode) return;
-    syncedHandledRef.current = activeCode;
+    const syncedCode = activeCodeRef.current;
+    if (!syncedCode || syncedHandledRef.current === syncedCode) return;
+    syncedHandledRef.current = syncedCode;
     setSyncedInfo({ retrieverName });
     SoundFX.playSnapPopSound();
     triggerDynamicHUD({
@@ -62,6 +76,7 @@ export const PeerSyncTimerPill: React.FC = () => {
       window.clearTimeout(syncedClearTimerRef.current);
     }
     syncedClearTimerRef.current = window.setTimeout(() => {
+      if (activeCodeRef.current !== syncedCode) return;
       setSyncedInfo(null);
       clearActiveCode();
     }, 2800);
@@ -184,7 +199,7 @@ export const PeerSyncTimerPill: React.FC = () => {
               navigate("/settings/peer-sync");
             }
           }}
-          className={`fixed bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,368px)] rounded-2xl px-3.5 py-2.5 flex items-center gap-3 cursor-pointer active:scale-[0.985] transition-colors ${
+          className={`fixed bottom-[calc(9.75rem+env(safe-area-inset-bottom,0px))] left-3 right-3 mx-auto max-w-[368px] md:mx-0 md:bottom-6 md:left-[calc(16rem+1.5rem)] md:right-auto md:w-[min(368px,calc(100vw-16rem-16.5rem))] xl:left-[calc(50%+8rem)] xl:-translate-x-1/2 z-[46] rounded-2xl px-3.5 py-2.5 flex items-center gap-3 cursor-pointer active:scale-[0.985] transition-colors ${
             isShowingSynced
               ? "bg-emerald-50 text-emerald-950 border-2 border-emerald-700 shadow-[4px_4px_0px_0px_#065f46] dark:bg-[#0d2217] dark:text-emerald-50 dark:border-emerald-400/50 dark:shadow-[0_12px_28px_rgba(0,0,0,0.55)]"
               : "bg-white text-slate-900 border-2 border-slate-900 shadow-[4px_4px_0px_0px_#0f172a] dark:bg-[#111814] dark:text-white dark:border-white/20 dark:shadow-[0_12px_28px_rgba(0,0,0,0.55)]"
@@ -242,7 +257,7 @@ export const PeerSyncTimerPill: React.FC = () => {
                   transition={{ delay: 0.16, type: "spring", stiffness: 360, damping: 18 }}
                   className="absolute w-[22px] h-[22px] rounded-full bg-emerald-600 dark:bg-emerald-500 flex items-center justify-center shadow-xs"
                 >
-                  <svg viewBox="0 0 20 20" className="w-3.5 h-3.5 text-white">
+                  <svg viewBox="0 0 20 20" className="preserve-dark w-3.5 h-3.5 text-white">
                     <motion.path
                       d="M5 10.5L8.5 14L15 7"
                       fill="none"

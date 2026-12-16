@@ -1082,7 +1082,7 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
         "EXTRA CLASS",
         snapshot.extraClasses?.missed ? `${snapshot.extraClasses.missed} Missed` : `${snapshot.extraClasses?.total ?? 0} Logged`,
         snapshot.extraClasses?.missed
-          ? snapshot.extraClasses.missedSamples[0]?.subjectName || "Missed bonus slot"
+          ? snapshot.extraClasses.missedSamples?.[0]?.subjectName || "Missed bonus slot"
           : "No extra class missed",
       );
 
@@ -1516,7 +1516,7 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
         {
           k: snapshot.extraClasses?.missed ? "EXTRA MISSED" : "PEAK MISS",
           v: snapshot.extraClasses?.missed
-            ? `${snapshot.extraClasses.missed} (${snapshot.extraClasses.missedSamples[0]?.subjectName || "Extra"})`
+            ? `${snapshot.extraClasses.missed} (${snapshot.extraClasses.missedSamples?.[0]?.subjectName || "Extra"})`
             : worstSlot
               ? worstSlot.slot
               : "Locked in",
@@ -1663,7 +1663,11 @@ export const WrapShareSheet: React.FC<WrapShareSheetProps> = ({
           files: [file],
         });
         return;
-      } catch {}
+      } catch (err: any) {
+        if (err?.name === "AbortError" || String(err?.message || "").toLowerCase().includes("abort")) {
+          return;
+        }
+      }
     }
 
     try {

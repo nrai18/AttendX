@@ -26,15 +26,24 @@ export function isNativeAndroidLinkedSession(
 
 export async function verifyNativeUpdaterEligibility(
   forceSessionRefresh = false,
-): Promise<{ eligible: boolean; reason: string; session?: LinkedSessionLike | null }> {
+): Promise<{
+  eligible: boolean;
+  reason: string;
+  session?: LinkedSessionLike | null;
+  isUnauthenticated?: boolean;
+}> {
   // 1. Hard synchronous guard: blocks website on laptop & website on mobile browser
   if (!nativeUpdater.isAvailable()) {
     return { eligible: false, reason: "Not running inside native Android APK" };
   }
 
-  // 2. Require authenticated session before checking/prompting for APK updates
+  // 2. Logged-out native Android launch: allow version policy & forced update gating
   if (!isUserAuthenticated()) {
-    return { eligible: false, reason: "User not logged in" };
+    return {
+      eligible: true,
+      reason: "Unauthenticated native Android launch",
+      isUnauthenticated: true,
+    };
   }
 
   // 3. Verify via Linked Devices sessions (/users/sessions or offline cache)

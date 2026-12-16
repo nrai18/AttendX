@@ -93,12 +93,14 @@ public class NextClassWidgetProvider extends AppWidgetProvider {
                     runway = "Safe";
                 }
             } else if (prefs.getBoolean("today_is_holiday", false)) {
-                room = "📍 HOLIDAY";
-                countdown = "🌴 NO CLASS";
                 String holTitle = prefs.getString("today_holiday_title", "Holiday / Institute Closed");
-                subjectName = (holTitle == null || holTitle.trim().isEmpty()) ? "Holiday / Institute Closed" : holTitle;
-                classTime = "Campus Closed";
-                runway = "No Impact";
+                String safeTitle = (holTitle == null || holTitle.trim().isEmpty()) ? "Holiday / Institute Closed" : holTitle;
+                String holEmoji = prefs.getString("today_holiday_emoji", "🌴");
+                room = prefs.getString("next_room", "📍 HOLIDAY");
+                countdown = prefs.getString("next_countdown", holEmoji + " NO CLASS");
+                subjectName = prefs.getString("next_subject", safeTitle);
+                classTime = prefs.getString("next_time", "Campus Closed");
+                runway = prefs.getString("next_runway", "No Impact");
             }
 
             views.setTextViewText(R.id.text_next_room_badge, room.toUpperCase());

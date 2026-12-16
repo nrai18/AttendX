@@ -129,24 +129,26 @@ public class AttendXMessagingService extends MessagingService {
                     item.put("classroomId", classroomId);
                     item.put("announcement", announcement);
 
-                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                    String existingStr = prefs.getString(KEY_BUFFERED_ANNOUNCEMENTS, "[]");
-                    JSONArray arr = new JSONArray(existingStr);
-                    boolean alreadyBuffered = false;
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject existingItem = arr.optJSONObject(i);
-                        if (existingItem != null && classroomId.equals(existingItem.optString("classroomId"))) {
-                            JSONObject existingAnn = existingItem.optJSONObject("announcement");
-                            if (existingAnn != null && id.equals(existingAnn.optString("id"))) {
-                                alreadyBuffered = true;
-                                break;
+                    synchronized (WidgetActionReceiver.MUTATION_LOCK) {
+                        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                        String existingStr = prefs.getString(KEY_BUFFERED_ANNOUNCEMENTS, "[]");
+                        JSONArray arr = new JSONArray(existingStr);
+                        boolean alreadyBuffered = false;
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject existingItem = arr.optJSONObject(i);
+                            if (existingItem != null && classroomId.equals(existingItem.optString("classroomId"))) {
+                                JSONObject existingAnn = existingItem.optJSONObject("announcement");
+                                if (existingAnn != null && id.equals(existingAnn.optString("id"))) {
+                                    alreadyBuffered = true;
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if (!alreadyBuffered) {
-                        arr.put(item);
-                        prefs.edit().putString(KEY_BUFFERED_ANNOUNCEMENTS, arr.toString()).apply();
-                        Log.d(TAG, "Cached background FCM announcement for classroom: " + classroomId);
+                        if (!alreadyBuffered) {
+                            arr.put(item);
+                            prefs.edit().putString(KEY_BUFFERED_ANNOUNCEMENTS, arr.toString()).apply();
+                            Log.d(TAG, "Cached background FCM announcement for classroom: " + classroomId);
+                        }
                     }
                 }
             }
@@ -174,8 +176,12 @@ public class AttendXMessagingService extends MessagingService {
                     for (Map.Entry<String, String> entry : data.entrySet()) {
                         launchIntent.putExtra(entry.getKey(), entry.getValue());
                     }
+                    String msgType = data.get("type") != null ? data.get("type").toLowerCase(Locale.US) : "";
+                    boolean isDeletedHubPush = "classroom_deleted".equals(msgType)
+                            || "classroom_disbanded".equals(msgType)
+                            || "classroom_removed".equals(msgType);
                     if (!data.containsKey("route") && !data.containsKey("url") && data.get("classroomId") != null) {
-                        launchIntent.putExtra("route", "/classrooms/" + data.get("classroomId"));
+                        launchIntent.putExtra("route", isDeletedHubPush ? "/classrooms" : "/classrooms/" + data.get("classroomId"));
                     }
 
                     String uniqueKey = data.get("pollId");

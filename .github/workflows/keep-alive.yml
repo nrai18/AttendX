@@ -1,0 +1,26 @@
+name: AttendX Keep-Alive
+
+on:
+  schedule:
+    # Backup keep-alive ping every 10 minutes (tolerates GitHub Actions schedule jitter + Render cold boot)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping AttendX API Health Endpoint
+        run: |
+          STATUS=$(curl -sS -o /tmp/health.json -w "%{http_code}" --retry 2 --retry-delay 5 --max-time 45 "https://api.attendx.tech/api/health" || echo "000")
+          echo "Primary (api.attendx.tech/api/health) -> HTTP $STATUS"
+          if [ "$STATUS" != "200" ]; then
+            echo "Trying direct Render fallback..."
+            FALLBACK_STATUS=$(curl -sS -o /tmp/health_fallback.json -w "%{http_code}" --retry 1 --retry-delay 5 --max-time 45 "https://attendx-backend-fh6k.onrender.com/api/health" || echo "000")
+            echo "Fallback (attendx-backend-fh6k.onrender.com/api/health) -> HTTP $FALLBACK_STATUS"
+            if [ "$FALLBACK_STATUS" != "200" ]; then
+              cat /tmp/health.json /tmp/health_fallback.json 2>/dev/null || true
+              exit 1
+            fi
+          fi

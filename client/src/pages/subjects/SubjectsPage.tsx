@@ -75,7 +75,7 @@ const getStatusMessage = (
         }
       : {
           text: "Can't miss the next lecture",
-          color: "text-amber-600 dark:text-yellow-300",
+          color: "text-amber-700 dark:text-yellow-300",
         };
   }
   return {
@@ -1113,11 +1113,15 @@ export const SubjectsPage = () => {
       (storeSubjects?.length ? (storeSubjects as any) : []);
     return Array.isArray(raw) ? raw.map(sanitizeSubjectStat) : [];
   });
-  const [subjects, setSubjects] = useState<Subject[]>(
-    () =>
-      cachedSubjectsData?.subjects ||
-      (storeSubjects?.length ? (storeSubjects as any) : []),
-  );
+  const [subjects, setSubjects] = useState<Subject[]>(() => {
+    const cachedSubs = cachedSubjectsData?.subjects;
+    if (Array.isArray(cachedSubs) && cachedSubs.length > 0) return cachedSubs;
+    const cachedStatsList = cachedSubjectsData?.stats;
+    if (Array.isArray(cachedStatsList) && cachedStatsList.length > 0) {
+      return cachedStatsList.map(sanitizeSubjectStat) as any;
+    }
+    return storeSubjects?.length ? (storeSubjects as any) : [];
+  });
   const [isLoading, setIsLoading] = useState(
     () => !cachedSubjectsData && (!storeSubjects || storeSubjects.length === 0),
   );
@@ -1321,12 +1325,17 @@ export const SubjectsPage = () => {
               .getState()
               .syncSubjectStats(validStats, semester.id, statsData?.simulationBounds);
           }
-          setCache("subjects", {
-            subjects: hasAuthoritativeSubjects
+          const existingCachedSubs = useCacheStore.getState().subjects?.subjects || [];
+          const nextCachedSubs =
+            hasAuthoritativeSubjects && validServer.length > 0
               ? validServer
               : validServer.length > 0
                 ? validServer
-                : useCacheStore.getState().subjects?.subjects || [],
+                : existingCachedSubs.length > 0
+                  ? existingCachedSubs
+                  : validServer;
+          setCache("subjects", {
+            subjects: nextCachedSubs,
             stats: validStats,
             activeSemesterId: semester.id,
           });
@@ -2082,7 +2091,7 @@ export const SubjectsPage = () => {
                 return (
                   <div
                     onClick={() => navigate("/subjects/overall")}
-                    className={`relative rounded-3xl border border-border overflow-hidden bg-white/60 dark:bg-black/30 backdrop-blur-2xl p-6 shadow-2xl border-white/60 dark:border-white/10 hover:border-white/80 dark:hover:border-white/40 cursor-pointer transition-all group`}
+                    className={`relative rounded-3xl border border-border overflow-hidden bg-white/60 dark:bg-black/30 backdrop-blur-2xl p-5 sm:p-6 shadow-2xl border-white/60 dark:border-white/10 hover:border-white/80 dark:hover:border-white/40 cursor-pointer transition-all group`}
                   >
                     {/* Subtle background glow */}
                     <div
@@ -2090,10 +2099,10 @@ export const SubjectsPage = () => {
                       style={{ backgroundColor: ringColor }}
                     />
 
-                    <div className="relative z-10 flex flex-col md:flex-row items-center gap-6">
+                    <div className="relative z-10 flex flex-col md:flex-row items-center gap-5 sm:gap-6">
                       {/* Circular Ring */}
-                      <div className="relative flex-shrink-0">
-                        <svg width="140" height="140" className="-rotate-90">
+                      <div className="relative flex-shrink-0 w-[132px] h-[132px] sm:w-[140px] sm:h-[140px]">
+                        <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
                           {/* Track */}
                           <circle
                             cx="70"
@@ -2143,7 +2152,7 @@ export const SubjectsPage = () => {
                       </div>
 
                       {/* Right content */}
-                      <div className="flex-1 space-y-4 text-center md:text-left">
+                      <div className="flex-1 w-full min-w-0 space-y-4 text-center md:text-left">
                         <div>
                           <div className="flex items-center justify-center md:justify-start gap-2 mb-1">
                             <Shield
@@ -2185,7 +2194,7 @@ export const SubjectsPage = () => {
                         </div>
 
                         {/* Stats grid */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
                           {[
                             {
                               label: "Attended",
@@ -2214,12 +2223,12 @@ export const SubjectsPage = () => {
                           ].map(({ label, value, color, bg }) => (
                             <div
                               key={label}
-                              className={`${bg} rounded-xl p-2.5 text-center`}
+                              className={`${bg} rounded-xl p-2 sm:p-2.5 text-center min-w-0`}
                             >
-                              <p className={`text-lg font-bold ${color}`}>
+                              <p className={`text-base sm:text-lg font-bold tabular-nums ${color}`}>
                                 {value}
                               </p>
-                              <p className="text-[10px] text-muted-foreground mt-0.5 uppercase tracking-wide font-medium">
+                              <p className="text-[9px] sm:text-[10px] text-muted-foreground mt-0.5 uppercase tracking-wide font-medium truncate">
                                 {label}
                               </p>
                             </div>

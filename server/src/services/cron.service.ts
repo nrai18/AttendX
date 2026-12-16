@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { BirthdayService } from './birthday.service';
 import { prisma } from '../lib/prisma';
 import { PushNotificationService } from './push_notification.service';
+import { SemesterService } from './semester.service';
 import { redisClient } from '../lib/redis';
 
 export class CronService {
@@ -62,6 +63,41 @@ export class CronService {
               route: "/today?promptSemesterTransition=true"
             }
           );
+        }
+
+        // Next-Semester Commencement Call-Back Notification (9:00 AM IST on suggestedNextStartDate)
+        const pendingTransitionSemesters = await prisma.semester.findMany({
+          where: { isActive: true },
+          select: { id: true, userId: true, name: true },
+        });
+        for (const sem of pendingTransitionSemesters) {
+          try {
+            const trStatus = await SemesterService.getTransitionStatus(sem.userId);
+            if (
+              trStatus?.hasActiveSemester &&
+              trStatus.nextSemester?.suggestedStartDate === nowIstIso &&
+              (trStatus.transitionStage === "all_done" || trStatus.shouldPromptTransition)
+            ) {
+              if (redisClient.status === 'ready') {
+                const acquired = await redisClient
+                  .set(`semester_commence_notified:${sem.id}:${nowIstIso}`, '1', 'EX', 7 * 24 * 60 * 60, 'NX')
+                  .catch(() => null);
+                if (!acquired) continue;
+              }
+              const nextName = trStatus.nextSemester?.name || "Next Semester";
+              await PushNotificationService.sendToUser(
+                sem.userId,
+                `🚀 ${nextName} Starts Today!`,
+                `Welcome back! Classes commence today — tap to transition from ${sem.name} cleanly.`,
+                {
+                  type: "semester_transition",
+                  semesterId: sem.id,
+                  url: "/today?promptSemesterTransition=true",
+                  route: "/today?promptSemesterTransition=true",
+                }
+              );
+            }
+          } catch {}
         }
       } catch (e) {
         console.error('[Cron] Error running semester completion check:', e);

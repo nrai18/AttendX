@@ -34,6 +34,8 @@ router.use(authenticate, requireVerifiedAdminMode);
 
 router.get("/stats", AdminController.getAppStats);
 router.get("/users", AdminController.listUsersForAdmin);
+router.post("/users/demo-termination-emails", AdminController.sendDemoTerminationEmails);
+router.delete("/users/:id", AdminController.deleteUserByAdmin);
 
 router.get("/feedbacks", AdminController.getFeedbackLogs);
 router.get("/feedbacks/:id/logs", AdminController.downloadDecryptedLog);
